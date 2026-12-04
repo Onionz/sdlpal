@@ -61,6 +61,195 @@ static LPWSTR gc_rgszSDLPalWords[CP_MAX][SDLPAL_EXTRA_WORD_COUNT] = {
 LPWSTR g_rcCredits[12];
 
 TEXTLIB         g_TextLib;
+static BOOL     g_fDialogScreenDirty = FALSE;
+
+static LPWSTR   g_lpSteamWordPool = NULL;
+static LPWSTR   g_lpSteamMsgPool  = NULL;
+
+static BOOL
+PAL_LoadSteamUTF16TextFile(
+	FILE       *fp,
+	int         iMinCount,
+	BOOL        fStripTrailingOne,
+	LPWSTR    **plpOutBuf,
+	int        *pnOutCount,
+	LPWSTR     *plpOutPool
+)
+{
+	long fileSize;
+	LPBYTE rawBuf;
+	size_t nRead, nU16, pos;
+	int maxId = -1;
+	size_t totalChars = 1; // slot 0 = shared empty string L""
+	int nCount, i;
+	LPWSTR *table;
+	LPWSTR pool, dst;
+
+	if (fp == NULL)
+	{
+		return FALSE;
+	}
+
+	fseek(fp, 0, SEEK_END);
+	fileSize = ftell(fp);
+	if (fileSize <= 2)
+	{
+		return FALSE;
+	}
+
+	rawBuf = (LPBYTE)malloc((size_t)fileSize);
+	if (rawBuf == NULL)
+	{
+		return FALSE;
+	}
+
+	fseek(fp, 0, SEEK_SET);
+	nRead = fread(rawBuf, 1, (size_t)fileSize, fp);
+	nU16 = nRead / 2;
+
+	// Pass 1: measure max ID and total character pool size
+	pos = 0;
+	if (nU16 > 0 && ((WORD)(rawBuf[0] | (rawBuf[1] << 8)) == 0xFEFF))
+	{
+		pos = 1; // skip UTF-16LE BOM
+	}
+
+	while (pos < nU16)
+	{
+		size_t lineStart = pos;
+		size_t lineEnd, colonPos = (size_t)-1;
+		while (pos < nU16)
+		{
+			WORD ch = (WORD)(rawBuf[pos * 2] | (rawBuf[pos * 2 + 1] << 8));
+			if (ch == L'\r' || ch == L'\n') break;
+			if (colonPos == (size_t)-1 && ch == L':') colonPos = pos;
+			pos++;
+		}
+		lineEnd = pos;
+		while (pos < nU16)
+		{
+			WORD ch = (WORD)(rawBuf[pos * 2] | (rawBuf[pos * 2 + 1] << 8));
+			if (ch != L'\r' && ch != L'\n') break;
+			pos++;
+		}
+
+		if (lineStart < lineEnd && colonPos != (size_t)-1 && colonPos > lineStart)
+		{
+			WORD first = (WORD)(rawBuf[lineStart * 2] | (rawBuf[lineStart * 2 + 1] << 8));
+			if (first >= L'0' && first <= L'9')
+			{
+				int id = 0;
+				BOOL fDigits = TRUE;
+				size_t k;
+				for (k = lineStart; k < colonPos; k++)
+				{
+					WORD ch = (WORD)(rawBuf[k * 2] | (rawBuf[k * 2 + 1] << 8));
+					if (ch < L'0' || ch > L'9') { fDigits = FALSE; break; }
+					id = id * 10 + (int)(ch - L'0');
+				}
+				if (fDigits && id >= 0 && id < 200000)
+				{
+					if (id > maxId) maxId = id;
+					totalChars += (lineEnd - (colonPos + 1)) + 1;
+				}
+			}
+		}
+	}
+
+	if (maxId < 0)
+	{
+		free(rawBuf);
+		return FALSE;
+	}
+
+	nCount = maxId + 1;
+	if (nCount < iMinCount) nCount = iMinCount;
+
+	table = (LPWSTR *)malloc((size_t)nCount * sizeof(LPWSTR));
+	pool  = (LPWSTR)malloc(totalChars * sizeof(WCHAR));
+	if (table == NULL || pool == NULL)
+	{
+		free(table);
+		free(pool);
+		free(rawBuf);
+		return FALSE;
+	}
+
+	pool[0] = L'\0';
+	dst = pool + 1;
+	for (i = 0; i < nCount; i++)
+	{
+		table[i] = pool; // default empty string
+	}
+
+	// Pass 2: populate strings
+	pos = 0;
+	if (nU16 > 0 && ((WORD)(rawBuf[0] | (rawBuf[1] << 8)) == 0xFEFF))
+	{
+		pos = 1;
+	}
+
+	while (pos < nU16)
+	{
+		size_t lineStart = pos;
+		size_t lineEnd, colonPos = (size_t)-1;
+		while (pos < nU16)
+		{
+			WORD ch = (WORD)(rawBuf[pos * 2] | (rawBuf[pos * 2 + 1] << 8));
+			if (ch == L'\r' || ch == L'\n') break;
+			if (colonPos == (size_t)-1 && ch == L':') colonPos = pos;
+			pos++;
+		}
+		lineEnd = pos;
+		while (pos < nU16)
+		{
+			WORD ch = (WORD)(rawBuf[pos * 2] | (rawBuf[pos * 2 + 1] << 8));
+			if (ch != L'\r' && ch != L'\n') break;
+			pos++;
+		}
+
+		if (lineStart < lineEnd && colonPos != (size_t)-1 && colonPos > lineStart)
+		{
+			WORD first = (WORD)(rawBuf[lineStart * 2] | (rawBuf[lineStart * 2 + 1] << 8));
+			if (first >= L'0' && first <= L'9')
+			{
+				int id = 0;
+				BOOL fDigits = TRUE;
+				size_t k;
+				for (k = lineStart; k < colonPos; k++)
+				{
+					WORD ch = (WORD)(rawBuf[k * 2] | (rawBuf[k * 2 + 1] << 8));
+					if (ch < L'0' || ch > L'9') { fDigits = FALSE; break; }
+					id = id * 10 + (int)(ch - L'0');
+				}
+				if (fDigits && id >= 0 && id < nCount)
+				{
+					size_t len = 0;
+					LPWSTR start = dst;
+					for (k = colonPos + 1; k < lineEnd; k++)
+					{
+						*dst++ = (WCHAR)(WORD)(rawBuf[k * 2] | (rawBuf[k * 2 + 1] << 8));
+						len++;
+					}
+					if (fStripTrailingOne)
+					{
+						while (len > 0 && start[len - 1] == L' ') len--;
+						if (len > 0 && start[len - 1] == L'1') len--;
+						dst = start + len;
+					}
+					*dst++ = L'\0';
+					table[id] = start;
+				}
+			}
+		}
+	}
+
+	free(rawBuf);
+	*plpOutBuf  = table;
+	*pnOutCount = nCount;
+	*plpOutPool = pool;
+	return TRUE;
+}
 
 PAL_FORCE_INLINE int
 PAL_ParseLine(
@@ -713,10 +902,77 @@ PAL_InitText(
 	   int         wpos, wlen, i;
 
 	   //
-	   // Open the message and word data files.
+	   // Open the message and word data files (support Steam PAL98 UTF-16LE MSG_chs/WORD_chs fallback).
 	   //
-	   fpMsg = UTIL_OpenRequiredFile("m.msg");
-	   fpWord = UTIL_OpenRequiredFile("word.dat");
+	   fpMsg = UTIL_OpenFile("m.msg");
+	   fpWord = UTIL_OpenFile("word.dat");
+
+	   if (fpMsg == NULL || fpWord == NULL)
+	   {
+		   FILE *fpSteamMsg = NULL, *fpSteamWord = NULL;
+		   CODEPAGE cpSteam = CP_GBK;
+
+		   if (fpMsg != NULL) { fclose(fpMsg); fpMsg = NULL; }
+		   if (fpWord != NULL) { fclose(fpWord); fpWord = NULL; }
+
+		   fpSteamMsg  = UTIL_OpenFile("MSG_chs.txt");
+		   fpSteamWord = UTIL_OpenFile("WORD_chs.txt");
+		   if (fpSteamMsg == NULL || fpSteamWord == NULL)
+		   {
+			   if (fpSteamMsg != NULL)  { fclose(fpSteamMsg);  fpSteamMsg = NULL; }
+			   if (fpSteamWord != NULL) { fclose(fpSteamWord); fpSteamWord = NULL; }
+			   fpSteamMsg  = UTIL_OpenFile("MSG_cht.txt");
+			   fpSteamWord = UTIL_OpenFile("WORD_cht.txt");
+			   cpSteam = CP_BIG5;
+		   }
+
+		   if (fpSteamMsg != NULL && fpSteamWord != NULL)
+		   {
+			   BOOL fWordOk = PAL_LoadSteamUTF16TextFile(
+				   fpSteamWord, MINIMAL_WORD_COUNT, TRUE,
+				   &g_TextLib.lpWordBuf, &g_TextLib.nWords, &g_lpSteamWordPool);
+			   BOOL fMsgOk = PAL_LoadSteamUTF16TextFile(
+				   fpSteamMsg, 1, FALSE,
+				   &g_TextLib.lpMsgBuf, &g_TextLib.nMsgs, &g_lpSteamMsgPool);
+			   fclose(fpSteamWord);
+			   fclose(fpSteamMsg);
+
+			   if (!fWordOk || !fMsgOk)
+			   {
+				   PAL_FreeText();
+				   return -1;
+			   }
+
+			   PAL_SetCodePage(cpSteam);
+			   g_TextLib.lpIndexBuf = NULL;
+
+			   memcpy(g_TextLib.lpWordBuf + SYSMENU_LABEL_LAUNCHSETTING, gc_rgszSDLPalWords[PAL_GetCodePage()], SDLPAL_EXTRA_WORD_COUNT * sizeof(LPCWSTR));
+#ifndef PAL_CLASSIC
+			   memcpy(g_TextLib.lpWordBuf + SYSMENU_LABEL_BATTLEMODE, gc_rgszAdditionalWords[PAL_GetCodePage()], ATB_WORD_COUNT * sizeof(LPCWSTR));
+#endif
+			   g_TextLib.iFontFlavor = kFontFlavorAuto;
+
+			   g_TextLib.bCurrentFontColor = FONT_COLOR_DEFAULT;
+			   g_TextLib.bIcon = 0;
+			   g_TextLib.posIcon = 0;
+			   g_TextLib.nCurrentDialogLine = 0;
+			   g_TextLib.iDelayTime = 3;
+			   g_TextLib.posDialogTitle = PAL_XY(12, 8);
+			   g_TextLib.posDialogText = PAL_XY(44, 26);
+			   g_TextLib.bDialogPosition = kDialogUpper;
+			   g_TextLib.fUserSkip = FALSE;
+
+			   PAL_MKFReadChunk(g_TextLib.bufDialogIcons, 282, 12, gpGlobals->f.fpDATA);
+			   return 0;
+		   }
+
+		   if (fpSteamMsg != NULL) fclose(fpSteamMsg);
+		   if (fpSteamWord != NULL) fclose(fpSteamWord);
+
+		   // Fall back to standard required-file error reporting
+		   fpMsg = UTIL_OpenRequiredFile("m.msg");
+		   fpWord = UTIL_OpenRequiredFile("word.dat");
+	   }
 
 	   //
 	   // See how many words we have
@@ -916,7 +1172,12 @@ PAL_FreeText(
    int j;
    if (g_TextLib.lpMsgBuf != NULL)
    {
-      if (gConfig.pszMsgFile)
+      if (g_lpSteamMsgPool != NULL)
+      {
+         free(g_lpSteamMsgPool);
+         g_lpSteamMsgPool = NULL;
+      }
+      else if (gConfig.pszMsgFile)
          for(i = 0; i < g_TextLib.nMsgs; i++) free(g_TextLib.lpMsgBuf[i]);
       else
          free(g_TextLib.lpMsgBuf[0]);
@@ -925,7 +1186,12 @@ PAL_FreeText(
    }
    if (g_TextLib.lpWordBuf != NULL)
    {
-      if (gConfig.pszMsgFile)
+      if (g_lpSteamWordPool != NULL)
+      {
+         free(g_lpSteamWordPool);
+         g_lpSteamWordPool = NULL;
+      }
+      else if (gConfig.pszMsgFile)
          for(i = 0; i < g_TextLib.nWords; i++) free(g_TextLib.lpWordBuf[i]);
       else
          free(g_TextLib.lpWordBuf[0]);
@@ -981,7 +1247,17 @@ PAL_GetWord(
 
 --*/
 {
-   return (iNumWord >= g_TextLib.nWords || !g_TextLib.lpWordBuf[iNumWord]) ? L"" : g_TextLib.lpWordBuf[iNumWord];
+   LPCWSTR psz = (iNumWord >= g_TextLib.nWords || !g_TextLib.lpWordBuf[iNumWord]) ? L"" : g_TextLib.lpWordBuf[iNumWord];
+   if (PAL_StoryRedesignEnabled())
+   {
+      psz = PAL_StoryRewriteWord(iNumWord, psz);
+   }
+   if (PAL_SkillRedesignEnabled())
+   {
+      psz = PAL_EquipRewriteWord(iNumWord, psz);
+      psz = PAL_ItemRewriteWord(iNumWord, psz);
+   }
+   return psz;
 }
 
 LPCWSTR
@@ -1003,7 +1279,8 @@ PAL_GetMsg(
 
 --*/
 {
-   return (iNumMsg >= g_TextLib.nMsgs || !g_TextLib.lpMsgBuf[iNumMsg]) ? L"" : g_TextLib.lpMsgBuf[iNumMsg];
+   LPCWSTR psz = (iNumMsg >= g_TextLib.nMsgs || !g_TextLib.lpMsgBuf[iNumMsg]) ? L"" : g_TextLib.lpMsgBuf[iNumMsg];
+   return PAL_StoryRedesignEnabled() ? PAL_StoryRewriteMsg(iNumMsg, psz) : psz;
 }
 
 int
@@ -1282,7 +1559,8 @@ PAL_StartDialogWithOffset(
          //
          // Display the character face at the upper part of the screen
          //
-         if (PAL_MKFReadChunk(buf, PAL_RLEBUFSIZE, iNumCharFace, gpGlobals->f.fpRGM) > 0)
+         if (PAL_StoryLoadCustomFace((WORD)iNumCharFace, buf, PAL_RLEBUFSIZE) > 0 ||
+             PAL_MKFReadChunk(buf, PAL_RLEBUFSIZE, iNumCharFace, gpGlobals->f.fpRGM) > 0)
          {
             rect.w = PAL_RLEGetWidth((LPCBITMAPRLE)buf);
             rect.h = PAL_RLEGetHeight((LPCBITMAPRLE)buf);
@@ -1310,7 +1588,14 @@ PAL_StartDialogWithOffset(
                rect.y = 0;
             }
 
-            VIDEO_UpdateScreen(&rect);
+            if (!PAL_IsFastForwarding())
+            {
+               VIDEO_UpdateScreen(&rect);
+            }
+            else
+            {
+               g_fDialogScreenDirty = TRUE;
+            }
          }
       }
       g_TextLib.posDialogTitle = PAL_XY(iNumCharFace > 0 ? 80 : 12, 8);
@@ -1327,14 +1612,22 @@ PAL_StartDialogWithOffset(
          //
          // Display the character face at the lower part of the screen
          //
-         if (PAL_MKFReadChunk(buf, PAL_RLEBUFSIZE, iNumCharFace, gpGlobals->f.fpRGM) > 0)
+         if (PAL_StoryLoadCustomFace((WORD)iNumCharFace, buf, PAL_RLEBUFSIZE) > 0 ||
+             PAL_MKFReadChunk(buf, PAL_RLEBUFSIZE, iNumCharFace, gpGlobals->f.fpRGM) > 0)
          {
             rect.x = 270 - PAL_RLEGetWidth((LPCBITMAPRLE)buf) / 2 + xOff;
             rect.y = 144 - PAL_RLEGetHeight((LPCBITMAPRLE)buf) / 2 + yOff;
 
             PAL_RLEBlitToSurface((LPCBITMAPRLE)buf, gpScreen, PAL_XY(rect.x, rect.y));
 
-            VIDEO_UpdateScreen(NULL);
+            if (!PAL_IsFastForwarding())
+            {
+               VIDEO_UpdateScreen(NULL);
+            }
+            else
+            {
+               g_fDialogScreenDirty = TRUE;
+            }
          }
       }
       g_TextLib.posDialogTitle = PAL_XY(iNumCharFace > 0 ? 4 : 12, 108);
@@ -1376,6 +1669,20 @@ PAL_DialogWaitForKeyWithMaximumSeconds(
    int         i;
    uint32_t    dwBeginningTicks = SDL_GetTicks();
 
+   PAL_ProcessEvent();
+   if (PAL_IsFastForwarding())
+   {
+      PAL_ClearKeyState();
+      g_TextLib.fUserSkip = FALSE;
+      return;
+   }
+
+   if (g_fDialogScreenDirty)
+   {
+      VIDEO_UpdateScreen(NULL);
+      g_fDialogScreenDirty = FALSE;
+   }
+
    //
    // get the current palette
    //
@@ -1407,7 +1714,7 @@ PAL_DialogWaitForKeyWithMaximumSeconds(
 
    while (TRUE)
    {
-      UTIL_Delay(100);
+      PAL_CutsceneDelay(100);
 
       if (g_TextLib.bDialogPosition != kDialogCenterWindow &&
          g_TextLib.bDialogPosition != kDialogCenter)
@@ -1423,6 +1730,11 @@ PAL_DialogWaitForKeyWithMaximumSeconds(
          palette[0xFE] = t;
 
          VIDEO_SetPalette(palette);
+      }
+
+      if (PAL_IsFastForwarding())
+      {
+         break;
       }
 
       if (fabs(fMaxSeconds) > FLT_EPSILON && SDL_GetTicks() - dwBeginningTicks > 1000 * fMaxSeconds)
@@ -1468,7 +1780,16 @@ TEXT_DisplayText(
    //
    WCHAR text[2];
    BYTE color, isNumber=0;
-   
+
+   if (!isDialog && !g_TextLib.fUserSkip)
+   {
+      PAL_ProcessEvent();
+      if (PAL_IsFastForwarding())
+      {
+         g_TextLib.fUserSkip = TRUE;
+      }
+   }
+
    while (lpszText != NULL && *lpszText != '\0')
    {
       switch (*lpszText)
@@ -1545,10 +1866,18 @@ TEXT_DisplayText(
             //
             if (g_TextLib.fUserSkip)
             {
-               VIDEO_UpdateScreen(NULL);
+               if (!PAL_IsFastForwarding())
+               {
+                  VIDEO_UpdateScreen(NULL);
+                  g_fDialogScreenDirty = FALSE;
+               }
+               else
+               {
+                  g_fDialogScreenDirty = TRUE;
+               }
             }
             if( !isDialog )
-               UTIL_Delay(wcstol(lpszText + 1, NULL, 10) * 80 / 7);
+               PAL_CutsceneDelay(wcstol(lpszText + 1, NULL, 10) * 80 / 7);
             g_TextLib.nCurrentDialogLine = -1;
             g_TextLib.fUserSkip = FALSE;
             return x; // don't go further
@@ -1587,6 +1916,11 @@ TEXT_DisplayText(
                }
             }
 
+            if (!isDialog && !g_TextLib.fUserSkip && PAL_IsFastForwarding())
+            {
+               g_TextLib.fUserSkip = TRUE;
+            }
+
             // Update the screen on each draw operation is time-consuming, so disable it if user want to skip
             if( isNumber )
                PAL_DrawNumber(text[0]-'0', 1, PAL_XY(x, y+4), kNumColorYellow, kNumAlignLeft);
@@ -1597,9 +1931,9 @@ TEXT_DisplayText(
             if (!isDialog && !g_TextLib.fUserSkip)
             {
                PAL_ClearKeyState();
-               UTIL_Delay(g_TextLib.iDelayTime * 8);
+               PAL_CutsceneDelay(g_TextLib.iDelayTime * 8);
                
-               if (g_InputState.dwKeyPress & (kKeySearch | kKeyMenu))
+               if (PAL_IsFastForwarding() || (g_InputState.dwKeyPress & (kKeySearch | kKeyMenu)))
                {
                   //
                   // User pressed a key to skip the dialog
@@ -1654,7 +1988,15 @@ PAL_ShowDialogText(
       PAL_DialogWaitForKey();
       g_TextLib.nCurrentDialogLine = 0;
       VIDEO_RestoreScreen(gpScreen);
-      VIDEO_UpdateScreen(NULL);
+      if (!PAL_IsFastForwarding())
+      {
+         VIDEO_UpdateScreen(NULL);
+         g_fDialogScreenDirty = FALSE;
+      }
+      else
+      {
+         g_fDialogScreenDirty = TRUE;
+      }
    }
 
    x = PAL_X(g_TextLib.posDialogText);
@@ -1690,13 +2032,27 @@ PAL_ShowDialogText(
          rect.y = PAL_Y(pos);
          rect.w = 320 - rect.x * 2 + 32;
          rect.h = 64;
-         VIDEO_UpdateScreen(&rect);
+         if (!PAL_IsFastForwarding())
+         {
+            VIDEO_UpdateScreen(&rect);
+         }
+         else
+         {
+            g_fDialogScreenDirty = TRUE;
+         }
 
          //
          // Show the text on the screen
          //
          TEXT_DisplayText(lpszText, PAL_X(pos) + 8 + ((len & 1) << 2), PAL_Y(pos) + 10, TRUE);
-         VIDEO_UpdateScreen(&rect);
+         if (!PAL_IsFastForwarding())
+         {
+            VIDEO_UpdateScreen(&rect);
+         }
+         else
+         {
+            g_fDialogScreenDirty = TRUE;
+         }
 
          PAL_DialogWaitForKeyWithMaximumSeconds(1.4);
 
@@ -1704,7 +2060,14 @@ PAL_ShowDialogText(
          // Delete the box
          //
          PAL_DeleteBox(lpBox);
-         VIDEO_UpdateScreen(&rect);
+         if (!PAL_IsFastForwarding())
+         {
+            VIDEO_UpdateScreen(&rect);
+         }
+         else
+         {
+            g_fDialogScreenDirty = TRUE;
+         }
 
          PAL_EndDialog();
       }
@@ -1722,7 +2085,12 @@ PAL_ShowDialogText(
          //
          // name of character
          //
-         PAL_DrawText(lpszText, g_TextLib.posDialogTitle, FONT_COLOR_CYAN_ALT, TRUE, TRUE, FALSE);
+         BOOL fUpdateTitle = !PAL_IsFastForwarding();
+         PAL_DrawText(lpszText, g_TextLib.posDialogTitle, FONT_COLOR_CYAN_ALT, TRUE, fUpdateTitle, FALSE);
+         if (!fUpdateTitle)
+         {
+            g_fDialogScreenDirty = TRUE;
+         }
       }
       else
       {
@@ -1739,7 +2107,15 @@ PAL_ShowDialogText(
 		 // and update the full screen at once after all texts are drawn
 		 if (g_TextLib.fUserSkip)
 		 {
-			 VIDEO_UpdateScreen(NULL);
+			 if (!PAL_IsFastForwarding())
+			 {
+				 VIDEO_UpdateScreen(NULL);
+				 g_fDialogScreenDirty = FALSE;
+			 }
+			 else
+			 {
+				 g_fDialogScreenDirty = TRUE;
+			 }
 		 }
 
          g_TextLib.posIcon = PAL_XY(x, y);
@@ -1767,9 +2143,17 @@ PAL_ClearDialog(
 
 --*/
 {
-   if (g_TextLib.nCurrentDialogLine > 0 && fWaitForKey)
+   if (g_TextLib.nCurrentDialogLine > 0)
    {
-      PAL_DialogWaitForKey();
+      if (fWaitForKey)
+      {
+         PAL_DialogWaitForKey();
+      }
+      else if (g_fDialogScreenDirty)
+      {
+         VIDEO_UpdateScreen(NULL);
+         g_fDialogScreenDirty = FALSE;
+      }
    }
 
    g_TextLib.nCurrentDialogLine = 0;
@@ -1814,6 +2198,12 @@ PAL_EndDialog(
    g_TextLib.bDialogPosition = kDialogUpper;
    g_TextLib.fUserSkip = FALSE;
    g_TextLib.fPlayingRNG = FALSE;
+
+   if (g_fDialogScreenDirty && !PAL_IsFastForwarding())
+   {
+      VIDEO_UpdateScreen(NULL);
+      g_fDialogScreenDirty = FALSE;
+   }
 }
 
 BOOL

@@ -120,6 +120,24 @@
     <ClCompile Include="..\map.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\minimap.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\equipredesign.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\itemredesign.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\skillredesign.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\skillvfx.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\storyredesign.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\midi.c">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -328,6 +346,27 @@
       <Filter>Test Files\deps</Filter>
     </ClCompile>
     <ClCompile Include="..\tests\test_swprintf.cpp">
+      <Filter>Test Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\tests\test_minimap.cpp">
+      <Filter>Test Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\tests\test_skillredesign.cpp">
+      <Filter>Test Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\tests\test_storyredesign.cpp">
+      <Filter>Test Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\tests\test_fastforward.cpp">
+      <Filter>Test Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\tests\test_equipredesign.cpp">
+      <Filter>Test Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\tests\test_skillvfx.cpp">
+      <Filter>Test Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\tests\test_itemredesign.cpp">
       <Filter>Test Files</Filter>
     </ClCompile>
     <ClCompile Include="native_midi.cpp">
@@ -864,6 +903,27 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\map.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\minimap.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\equipicons_data.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\equipredesign.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\itemredesign.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\skillredesign.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\skillvfx.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\storyredesign.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\midi.h">

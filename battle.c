@@ -20,14 +20,16 @@
 //
 
 #include "main.h"
+#include "skillvfx.h"
 
 BATTLE          g_Battle;
 
 WORD
-g_rgPlayerPos[3][3][2] = {
-   {{240, 170}},                         // one player
-   {{200, 176}, {256, 152}},             // two players
-   {{180, 180}, {234, 170}, {270, 146}}  // three players
+g_rgPlayerPos[MAX_PLAYERS_IN_PARTY][MAX_PLAYERS_IN_PARTY][2] = {
+   {{240, 170}},                                       // one player
+   {{200, 176}, {256, 152}},                           // two players
+   {{180, 180}, {234, 170}, {270, 146}},               // three players
+   {{164, 184}, {206, 174}, {244, 158}, {280, 142}}    // four players
 };
 
 VOID
@@ -867,19 +869,35 @@ PAL_LoadBattleSprites(
    //
    for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
    {
-      s = PAL_GetPlayerBattleSprite(gpGlobals->rgParty[i].wPlayerRole);
+      WORD wRole = gpGlobals->rgParty[i].wPlayerRole;
+      s = PAL_GetPlayerBattleSprite(wRole);
 
-      l = PAL_MKFGetDecompressedSize(s, gpGlobals->f.fpF);
+      g_Battle.rgPlayer[i].lpSprite = NULL;
 
-      if (l <= 0)
+      // Pre-cloak Zhao Ling'er (blue-white F[1]) wielding a staff loads her staff-holding battle sprite
+      if (PAL_SkillRedesignEnabled() && wRole == SKILL_ROLE_LINGER && s == 1)
       {
-         continue;
+         WORD wHand = gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][wRole];
+         if (wHand != 0 && PAL_SkillDetectWeaponTypeByName(PAL_GetWord(wHand)) == kWeaponReqStaff)
+         {
+            g_Battle.rgPlayer[i].lpSprite = PAL_SkillVfxLoadLingerStaffSprite();
+         }
       }
 
-      g_Battle.rgPlayer[i].lpSprite = UTIL_calloc(l, 1);
+      if (g_Battle.rgPlayer[i].lpSprite == NULL)
+      {
+         l = PAL_MKFGetDecompressedSize(s, gpGlobals->f.fpF);
 
-      PAL_MKFDecompressChunk(g_Battle.rgPlayer[i].lpSprite, l,
-         s, gpGlobals->f.fpF);
+         if (l <= 0)
+         {
+            continue;
+         }
+
+         g_Battle.rgPlayer[i].lpSprite = UTIL_calloc(l, 1);
+
+         PAL_MKFDecompressChunk(g_Battle.rgPlayer[i].lpSprite, l,
+            s, gpGlobals->f.fpF);
+      }
 
       //
       // Set the default position for this player
@@ -901,18 +919,27 @@ PAL_LoadBattleSprites(
          continue;
       }
 
-      l = PAL_MKFGetDecompressedSize(
-         gpGlobals->g.rgObject[g_Battle.rgEnemy[i].wObjectID].enemy.wEnemyID, fp);
-
-      if (l <= 0)
+      if (PAL_StoryRedesignEnabled())
       {
-         continue;
+         g_Battle.rgEnemy[i].lpSprite = PAL_StoryLoadCustomBattleSprite(
+            i, &g_Battle.rgEnemy[i].e, &g_Battle.rgEnemy[i].iColorShift);
       }
 
-      g_Battle.rgEnemy[i].lpSprite = UTIL_calloc(l, 1);
+      if (g_Battle.rgEnemy[i].lpSprite == NULL)
+      {
+         l = PAL_MKFGetDecompressedSize(
+            gpGlobals->g.rgObject[g_Battle.rgEnemy[i].wObjectID].enemy.wEnemyID, fp);
 
-      PAL_MKFDecompressChunk(g_Battle.rgEnemy[i].lpSprite, l,
-         gpGlobals->g.rgObject[g_Battle.rgEnemy[i].wObjectID].enemy.wEnemyID, fp);
+         if (l <= 0)
+         {
+            continue;
+         }
+
+         g_Battle.rgEnemy[i].lpSprite = UTIL_calloc(l, 1);
+
+         PAL_MKFDecompressChunk(g_Battle.rgEnemy[i].lpSprite, l,
+            gpGlobals->g.rgObject[g_Battle.rgEnemy[i].wObjectID].enemy.wEnemyID, fp);
+      }
 
       //
       // Set the default position for this enemy
@@ -927,6 +954,54 @@ PAL_LoadBattleSprites(
    }
 
    fclose(fp);
+}
+
+VOID
+PAL_BattleReloadPlayerSprite(
+   WORD         wPlayerIndex
+)
+{
+   WORD     wRole;
+   int      s, l;
+   LPSPRITE lpNew = NULL;
+
+   if (gpGlobals == NULL || gpGlobals->f.fpF == NULL ||
+       wPlayerIndex > gpGlobals->wMaxPartyMemberIndex)
+   {
+      return;
+   }
+
+   wRole = gpGlobals->rgParty[wPlayerIndex].wPlayerRole;
+   s = PAL_GetPlayerBattleSprite(wRole);
+
+   if (PAL_SkillRedesignEnabled() && wRole == SKILL_ROLE_LINGER && s == 1)
+   {
+      WORD wHand = gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][wRole];
+      if (wHand != 0 && PAL_SkillDetectWeaponTypeByName(PAL_GetWord(wHand)) == kWeaponReqStaff)
+      {
+         lpNew = PAL_SkillVfxLoadLingerStaffSprite();
+      }
+   }
+
+   if (lpNew == NULL)
+   {
+      l = PAL_MKFGetDecompressedSize(s, gpGlobals->f.fpF);
+      if (l <= 0)
+      {
+         return;
+      }
+      lpNew = UTIL_calloc(l, 1);
+      PAL_MKFDecompressChunk(lpNew, l, s, gpGlobals->f.fpF);
+   }
+
+   free(g_Battle.rgPlayer[wPlayerIndex].lpSprite);
+   g_Battle.rgPlayer[wPlayerIndex].lpSprite = lpNew;
+
+   if (g_Battle.rgPlayer[wPlayerIndex].wCurrentFrame >=
+       (WORD)PAL_SpriteGetNumFrames(g_Battle.rgPlayer[wPlayerIndex].lpSprite))
+   {
+      g_Battle.rgPlayer[wPlayerIndex].wCurrentFrame = 0;
+   }
 }
 
 static VOID
@@ -1320,6 +1395,40 @@ PAL_BattleWon(
       PAL_RunTriggerScript(g_Battle.rgEnemy[i].wScriptOnBattleEnd, i);
    }
 
+   if (PAL_SkillRedesignEnabled() && !g_SkillBattle.fDummyBattle)
+   {
+      WORD rgDrops[16];
+      INT nDrops = 0;
+      PAL_ItemRollPostBattleDrops(rgDrops, &nDrops, 16, -1);
+      for (i = 0; i < nDrops; i++)
+      {
+         if (PAL_AddItemToInventory(rgDrops[i], 1))
+         {
+            const SDL_Rect rectDrop = { 0, 15, 320, 45 };
+            WCHAR szDrop[128];
+            int iTextW, iBoxW, iBoxX, iTextX;
+            LPBOX lpBox;
+
+            PAL_swprintf(szDrop, sizeof(szDrop) / sizeof(WCHAR), L"获得 %ls", PAL_GetWord(rgDrops[i]));
+            iTextW = PAL_TextWidth(szDrop);
+            iBoxW = (iTextW + 15) / 16 + 1;
+            if (iBoxW < 6) iBoxW = 6;
+            iBoxX = 160 - (iBoxW * 8 + 8);
+            if (iBoxX < 4) iBoxX = 4;
+            iTextX = iBoxX + 8 + ((iBoxW * 16 - iTextW) / 2);
+
+            // Do NOT call VIDEO_RestoreScreen(gpScreen): keep EXP (y=60) and Cash (y=105) boxes intact!
+            // Save/restore only the drop-box region (y=15..57) via fSaveScreen=TRUE + PAL_DeleteBox.
+            lpBox = PAL_CreateSingleLineBox(PAL_XY(iBoxX, 15), iBoxW, TRUE);
+            PAL_DrawText(szDrop, PAL_XY(iTextX, 25), 0, FALSE, FALSE, FALSE);
+            VIDEO_UpdateScreen(&rectDrop);
+            PAL_WaitForAnyKey(2000);
+            PAL_DeleteBox(lpBox);
+            VIDEO_UpdateScreen(&rectDrop);
+         }
+      }
+   }
+
    //
    // Recover automatically after each battle
    //
@@ -1488,6 +1597,12 @@ PAL_BattlePlayerEscape(
                          PAL_Y(g_Battle.rgPlayer[j].pos) + 3);
                break;
 
+            case 3:
+               g_Battle.rgPlayer[j].pos =
+                  PAL_XY(PAL_X(g_Battle.rgPlayer[j].pos) + 6,
+                         PAL_Y(g_Battle.rgPlayer[j].pos) + 2);
+               break;
+
             default:
                assert(FALSE); // Not possible
                break;
@@ -1536,6 +1651,14 @@ PAL_StartBattle(
    int            i, j;
    WORD           w, wPrevWaveLevel;
    SHORT          sPrevWaveProgression;
+
+   //
+   // Defensive bounds check on enemy team index (e.g., DOS vs PAL98 differences)
+   //
+   if (wEnemyTeam >= gpGlobals->g.nEnemyTeam)
+   {
+      return kBattleResultWon;
+   }
 
    //
    // Set the screen waving effects
@@ -1701,6 +1824,41 @@ PAL_StartBattle(
    }
 
    g_Battle.wMaxEnemyIndex = i - 1;
+   g_Battle.fIsBoss = (PAL_SkillRedesignEnabled() && PAL_SkillGetPendingDummyCount() > 0) ? FALSE : fIsBoss;
+
+   if (PAL_StoryRedesignEnabled())
+   {
+      PAL_StoryOnBattleSetup(wEnemyTeam, g_Battle.fIsBoss);
+   }
+
+   if (PAL_SkillRedesignEnabled())
+   {
+      BOOL fDummy = (PAL_SkillGetPendingDummyCount() > 0);
+      PAL_ItemBattleStart();
+      if (fDummy)
+      {
+         PAL_SkillSetupDummyEnemies();
+         g_Battle.fIsBoss = FALSE;
+      }
+      else
+      {
+         INT slot;
+         for (slot = 0; slot <= g_Battle.wMaxEnemyIndex && slot < MAX_ENEMIES_IN_TEAM; slot++)
+         {
+            WORD wObj = g_Battle.rgEnemy[slot].wObjectID;
+            if (wObj != 0)
+            {
+               PAL_ItemApplyBattleEnemyOverride(wObj, &g_Battle.rgEnemy[slot].e);
+               PAL_ItemSetBattleSlotMaxHP(slot, g_Battle.rgEnemy[slot].e.wHealth);
+               if (PAL_ItemShouldSuppressVanillaBattleEndScript(wObj))
+               {
+                  g_Battle.rgEnemy[slot].wScriptOnBattleEnd = 0;
+               }
+            }
+         }
+      }
+      PAL_SkillRedesignBattleStart();
+   }
 
    //
    // Store all players
@@ -1740,7 +1898,10 @@ PAL_StartBattle(
    g_Battle.iExpGained = 0;
    g_Battle.iCashGained = 0;
 
-   g_Battle.fIsBoss = fIsBoss;
+   if (PAL_SkillRedesignEnabled() && g_SkillBattle.fDummyBattle)
+   {
+      g_Battle.fIsBoss = FALSE;
+   }
    g_Battle.fEnemyCleared = FALSE;
    g_Battle.fEnemyMoving = FALSE;
    g_Battle.iHidingTime = 0;
@@ -1753,6 +1914,8 @@ PAL_StartBattle(
    g_Battle.UI.fAutoAttack = FALSE;
    g_Battle.UI.iSelectedIndex = 0;
    g_Battle.UI.iPrevEnemyTarget = -1;
+   g_Battle.UI.iInspectEnemyIndex = -1;
+   PAL_BattleUIResetEnemyTrackers();
 
    memset(g_Battle.UI.rgShowNum, 0, sizeof(g_Battle.UI.rgShowNum));
 
@@ -1786,6 +1949,11 @@ PAL_StartBattle(
    // Run the main battle routine.
    //
    i = PAL_BattleMain();
+
+   if (PAL_StoryRedesignEnabled())
+   {
+      PAL_StoryOnBattleEnd(i);
+   }
 
    if (i == kBattleResultWon)
    {

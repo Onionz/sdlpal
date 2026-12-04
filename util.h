@@ -91,6 +91,11 @@ UTIL_Delay(
    unsigned int ms
 );
 
+void
+PAL_CutsceneDelay(
+   unsigned int ms
+);
+
 unsigned int
 UTIL_NextPowerOfTwo(
    unsigned int x

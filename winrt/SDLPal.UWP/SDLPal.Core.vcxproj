@@ -467,6 +467,13 @@
     <ClInclude Include="..\..\magicmenu.h" />
     <ClInclude Include="..\..\main.h" />
     <ClInclude Include="..\..\map.h" />
+    <ClInclude Include="..\..\minimap.h" />
+    <ClInclude Include="..\..\equipicons_data.h" />
+    <ClInclude Include="..\..\equipredesign.h" />
+    <ClInclude Include="..\..\itemredesign.h" />
+    <ClInclude Include="..\..\skillredesign.h" />
+    <ClInclude Include="..\..\skillvfx.h" />
+    <ClInclude Include="..\..\storyredesign.h" />
     <ClInclude Include="..\..\midi.h" />
     <ClInclude Include="..\..\native_midi\native_midi.h" />
     <ClInclude Include="..\..\native_midi\native_midi_common.h" />
@@ -705,6 +712,12 @@
     <ClCompile Include="..\..\main.c" />
     <ClCompile Include="..\..\aviplay.c" />
     <ClCompile Include="..\..\map.c" />
+    <ClCompile Include="..\..\minimap.c" />
+    <ClCompile Include="..\..\equipredesign.c" />
+    <ClCompile Include="..\..\itemredesign.c" />
+    <ClCompile Include="..\..\skillredesign.c" />
+    <ClCompile Include="..\..\skillvfx.c" />
+    <ClCompile Include="..\..\storyredesign.c" />
     <ClCompile Include="..\..\midi.c" />
     <ClCompile Include="..\..\mp3play.c" />
     <ClCompile Include="..\..\native_midi\native_midi_common.c" />

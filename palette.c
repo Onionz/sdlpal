@@ -161,6 +161,12 @@ PAL_FadeOut(
 
    while (TRUE)
    {
+      PAL_ProcessEvent();
+      if (PAL_IsFastForwarding())
+      {
+         break;
+      }
+
       //
       // Set the current palette...
       //
@@ -182,7 +188,7 @@ PAL_FadeOut(
          VIDEO_SetPalette(newpalette);
       }
 
-      UTIL_Delay(10);
+      PAL_CutsceneDelay(10);
    }
 
    memset(newpalette, 0, sizeof(newpalette));
@@ -232,6 +238,12 @@ PAL_FadeIn(
    time = SDL_GetTicks() + iDelay * 10 * 60;
    while (TRUE)
    {
+      PAL_ProcessEvent();
+      if (PAL_IsFastForwarding())
+      {
+         break;
+      }
+
       //
       // Set the current palette...
       //
@@ -255,7 +267,7 @@ PAL_FadeIn(
          VIDEO_SetPalette(newpalette);
       }
 
-      UTIL_Delay(10);
+      PAL_CutsceneDelay(10);
    }
 
    VIDEO_SetPalette(palette);
@@ -308,6 +320,7 @@ PAL_SceneFade(
 
    if (iStep > 0)
    {
+      BOOL fSkippedDraw = FALSE;
       for (i = 0; i < 64; i += iStep)
       {
          time = SDL_GetTicks() + 100;
@@ -319,8 +332,15 @@ PAL_SceneFade(
          g_InputState.dir = kDirUnknown;
          g_InputState.prevdir = kDirUnknown;
          PAL_GameUpdate(FALSE);
+         if (PAL_IsFastForwarding())
+         {
+            fSkippedDraw = TRUE;
+            PAL_ProcessEvent();
+            continue;
+         }
          PAL_MakeScene();
          VIDEO_UpdateScreen(NULL);
+         fSkippedDraw = FALSE;
 
          //
          // Calculate the current palette...
@@ -338,15 +358,25 @@ PAL_SceneFade(
 
          PAL_ProcessEvent();
 
-         while (!SDL_TICKS_PASSED(SDL_GetTicks(), time))
+         while (!PAL_IsFastForwarding() && !SDL_TICKS_PASSED(SDL_GetTicks(), time))
          {
             PAL_ProcessEvent();
             SDL_Delay(5);
          }
       }
+      if (fSkippedDraw)
+      {
+         VIDEO_SetPalette(palette);
+         PAL_MakeScene();
+         if (!PAL_IsFastForwarding())
+         {
+            VIDEO_UpdateScreen(NULL);
+         }
+      }
    }
    else
    {
+      BOOL fSkippedDraw = FALSE;
       for (i = 63; i >= 0; i += iStep)
       {
          time = SDL_GetTicks() + 100;
@@ -358,8 +388,15 @@ PAL_SceneFade(
          g_InputState.dir = kDirUnknown;
          g_InputState.prevdir = kDirUnknown;
          PAL_GameUpdate(FALSE);
+         if (PAL_IsFastForwarding())
+         {
+            fSkippedDraw = TRUE;
+            PAL_ProcessEvent();
+            continue;
+         }
          PAL_MakeScene();
          VIDEO_UpdateScreen(NULL);
+         fSkippedDraw = FALSE;
 
          //
          // Calculate the current palette...
@@ -377,10 +414,20 @@ PAL_SceneFade(
 
          PAL_ProcessEvent();
 
-         while (!SDL_TICKS_PASSED(SDL_GetTicks(), time))
+         while (!PAL_IsFastForwarding() && !SDL_TICKS_PASSED(SDL_GetTicks(), time))
          {
             PAL_ProcessEvent();
             SDL_Delay(5);
+         }
+      }
+      if (fSkippedDraw)
+      {
+         memset(newpalette, 0, sizeof(newpalette));
+         VIDEO_SetPalette(newpalette);
+         PAL_MakeScene();
+         if (!PAL_IsFastForwarding())
+         {
+            VIDEO_UpdateScreen(NULL);
          }
       }
    }
@@ -429,40 +476,76 @@ PAL_PaletteFade(
    //
    // Start fading...
    //
-   for (i = 0; i < 32; i++)
    {
-      time = SDL_GetTicks() + (fUpdateScene ? FRAME_TIME : FRAME_TIME / 4);
-
-      if (!VIDEO_SetPaletteFade(kPaletteFadeBlend, palette, newpalette, i, 0))
+      BOOL fSkippedDraw = FALSE;
+      for (i = 0; i < 32; i++)
       {
-         for (j = 0; j < 256; j++)
+         time = SDL_GetTicks() + (fUpdateScene ? FRAME_TIME : FRAME_TIME / 4);
+
+         if (fUpdateScene)
          {
-            t[j].r =
-               (BYTE)(((INT)(palette[j].r) * (31 - i) + (INT)(newpalette[j].r) * i) / 31);
-            t[j].g =
-               (BYTE)(((INT)(palette[j].g) * (31 - i) + (INT)(newpalette[j].g) * i) / 31);
-            t[j].b =
-               (BYTE)(((INT)(palette[j].b) * (31 - i) + (INT)(newpalette[j].b) * i) / 31);
+            PAL_ClearKeyState();
+            g_InputState.dir = kDirUnknown;
+            g_InputState.prevdir = kDirUnknown;
+            PAL_GameUpdate(FALSE);
+            if (PAL_IsFastForwarding())
+            {
+               fSkippedDraw = TRUE;
+               PAL_ProcessEvent();
+               continue;
+            }
          }
-         VIDEO_SetPalette(t);
-      }
+         else
+         {
+            PAL_ProcessEvent();
+            if (PAL_IsFastForwarding())
+            {
+               fSkippedDraw = TRUE;
+               break;
+            }
+         }
 
-      if (fUpdateScene)
-      {
-         PAL_ClearKeyState();
-         g_InputState.dir = kDirUnknown;
-         g_InputState.prevdir = kDirUnknown;
-         PAL_GameUpdate(FALSE);
-         PAL_MakeScene();
-         VIDEO_UpdateScreen(NULL);
-      }
+         if (!VIDEO_SetPaletteFade(kPaletteFadeBlend, palette, newpalette, i, 0))
+         {
+            for (j = 0; j < 256; j++)
+            {
+               t[j].r =
+                  (BYTE)(((INT)(palette[j].r) * (31 - i) + (INT)(newpalette[j].r) * i) / 31);
+               t[j].g =
+                  (BYTE)(((INT)(palette[j].g) * (31 - i) + (INT)(newpalette[j].g) * i) / 31);
+               t[j].b =
+                  (BYTE)(((INT)(palette[j].b) * (31 - i) + (INT)(newpalette[j].b) * i) / 31);
+            }
+            VIDEO_SetPalette(t);
+         }
 
-      PAL_ProcessEvent();
+         if (fUpdateScene)
+         {
+            PAL_MakeScene();
+            VIDEO_UpdateScreen(NULL);
+         }
+         fSkippedDraw = FALSE;
 
-      while (!SDL_TICKS_PASSED(SDL_GetTicks(), time))
-      {
          PAL_ProcessEvent();
-         SDL_Delay(5);
+
+         while (!PAL_IsFastForwarding() && !SDL_TICKS_PASSED(SDL_GetTicks(), time))
+         {
+            PAL_ProcessEvent();
+            SDL_Delay(5);
+         }
+      }
+
+      if (fSkippedDraw)
+      {
+         VIDEO_SetPalette(newpalette);
+         if (fUpdateScene)
+         {
+            PAL_MakeScene();
+            if (!PAL_IsFastForwarding())
+            {
+               VIDEO_UpdateScreen(NULL);
+            }
+         }
       }
    }
 }
@@ -515,9 +598,15 @@ PAL_ColorFade(
 
       for (i = 0; i < 64; i++)
       {
+         PAL_ProcessEvent();
+         if (PAL_IsFastForwarding())
+         {
+            break;
+         }
+
          if (VIDEO_SetPaletteFade(kPaletteFadeFromColor, palette, NULL, i + 1, bColor))
          {
-            UTIL_Delay(iDelay);
+            PAL_CutsceneDelay(iDelay);
             continue;
          }
 
@@ -552,7 +641,7 @@ PAL_ColorFade(
          }
 
          VIDEO_SetPalette(newpalette);
-         UTIL_Delay(iDelay);
+         PAL_CutsceneDelay(iDelay);
       }
 
       VIDEO_SetPalette(palette);
@@ -563,9 +652,15 @@ PAL_ColorFade(
 
       for (i = 0; i < 64; i++)
       {
+         PAL_ProcessEvent();
+         if (PAL_IsFastForwarding())
+         {
+            break;
+         }
+
          if (VIDEO_SetPaletteFade(kPaletteFadeToColor, palette, NULL, i + 1, bColor))
          {
-            UTIL_Delay(iDelay);
+            PAL_CutsceneDelay(iDelay);
             continue;
          }
 
@@ -600,7 +695,7 @@ PAL_ColorFade(
          }
 
          VIDEO_SetPalette(newpalette);
-         UTIL_Delay(iDelay);
+         PAL_CutsceneDelay(iDelay);
       }
 
       for (i = 0; i < 256; i++)

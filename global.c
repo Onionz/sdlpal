@@ -623,8 +623,11 @@ PAL_LoadGame_Common(
 	}
 #endif
 
-	memcpy(gpGlobals->rgParty, s->rgParty, sizeof(gpGlobals->rgParty));
-	memcpy(gpGlobals->rgTrail, s->rgTrail, sizeof(gpGlobals->rgTrail));
+	memset(gpGlobals->rgParty, 0, sizeof(gpGlobals->rgParty));
+	memset(gpGlobals->rgTrail, 0, sizeof(gpGlobals->rgTrail));
+	memcpy(gpGlobals->rgParty, s->rgParty, sizeof(s->rgParty));
+	memcpy(gpGlobals->rgTrail, s->rgTrail, sizeof(s->rgTrail));
+	gpGlobals->rgTrail[MAX_PARTY_AND_FOLLOWERS - 1] = gpGlobals->rgTrail[MAX_PLAYABLE_PLAYER_ROLES - 1];
 	gpGlobals->Exp = s->Exp;
 	gpGlobals->g.PlayerRoles = s->PlayerRoles;
 	memset(gpGlobals->rgPoisonStatus, 0, sizeof(gpGlobals->rgPoisonStatus));
@@ -765,8 +768,8 @@ PAL_SaveGame_Common(
 	s->wBattleSpeed = 2;
 #endif
 
-	memcpy(s->rgParty, gpGlobals->rgParty, sizeof(gpGlobals->rgParty));
-	memcpy(s->rgTrail, gpGlobals->rgTrail, sizeof(gpGlobals->rgTrail));
+	memcpy(s->rgParty, gpGlobals->rgParty, sizeof(s->rgParty));
+	memcpy(s->rgTrail, gpGlobals->rgTrail, sizeof(s->rgTrail));
 	s->Exp = gpGlobals->Exp;
 	s->PlayerRoles = gpGlobals->g.PlayerRoles;
 	memcpy(s->rgPoisonStatus, gpGlobals->rgPoisonStatus, sizeof(gpGlobals->rgPoisonStatus));
@@ -879,10 +882,31 @@ PAL_SaveGame(
    WORD           wSavedTimes
 )
 {
+	PAL_EquipStripMaxHPMPForSave();
+
 	if (gConfig.fIsWIN95)
 		PAL_SaveGame_WIN(iSaveSlot, wSavedTimes);
 	else
 		PAL_SaveGame_DOS(iSaveSlot, wSavedTimes);
+
+	PAL_EquipRestoreMaxHPMPAfterSave();
+
+	if (PAL_SkillRedesignEnabled())
+	{
+		PAL_SkillRedesignSaveSidecar(iSaveSlot);
+	}
+	else
+	{
+		PAL_SkillRedesignDeleteSidecar(iSaveSlot);
+	}
+	if (PAL_StoryRedesignEnabled())
+	{
+		PAL_StoryRedesignSaveSidecar(iSaveSlot);
+	}
+	else
+	{
+		PAL_StoryRedesignDeleteSidecar(iSaveSlot);
+	}
 }
 
 VOID
@@ -934,6 +958,9 @@ PAL_InitGameData(
 
    gpGlobals->bCurrentSaveSlot = (BYTE)iSaveSlot;
 
+   PAL_SkillRedesignReset();
+   PAL_StoryRedesignReset();
+
    //
    // try loading from the saved game file.
    //
@@ -943,6 +970,32 @@ PAL_InitGameData(
       // Cannot load the saved game file. Load the defaults.
       //
       PAL_LoadDefaultGame();
+      if (PAL_SkillRedesignEnabled())
+      {
+         PAL_EquipApplyInitialPartyGear();
+      }
+   }
+   else
+   {
+      if (PAL_SkillRedesignEnabled())
+      {
+         PAL_SkillRedesignLoadSidecar(iSaveSlot);
+      }
+      if (PAL_StoryRedesignEnabled())
+      {
+         PAL_StoryRedesignLoadSidecar(iSaveSlot);
+         PAL_StoryOnEnterScene(gpGlobals->wNumScene);
+      }
+   }
+
+   PAL_EquipResetRuntimeState();
+   PAL_ItemResetRuntimeState();
+
+   if (PAL_SkillRedesignEnabled())
+   {
+      PAL_SkillRedesignResolveProxies();
+      PAL_EquipApplyRedesignData();
+      PAL_ItemApplyRedesignData();
    }
 
    gpGlobals->iCurInvMenuItem = 0;
@@ -1286,6 +1339,11 @@ PAL_IncreaseHPMP(
    //
    if (gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] > 0)
    {
+      if (sHP > 0 && PAL_SkillRedesignEnabled())
+      {
+         sHP = (SHORT)PAL_EquipScaleHealReceived(wPlayerRole, sHP);
+      }
+
       //
       // change HP
       //
@@ -1366,6 +1424,9 @@ PAL_UpdateEquipments(
          }
       }
    }
+
+   PAL_EquipPostUpdateEquipments();
+   PAL_SkillPostUpdateEquipments();
 }
 
 VOID
@@ -1479,6 +1540,11 @@ PAL_AddPoisonForPlayer(
 {
    int         i, index;
    WORD        w;
+
+   if (PAL_ItemIsImmuneToPoison(wPlayerRole, wPoisonID))
+   {
+      return;
+   }
 
    for (index = 0; index <= gpGlobals->wMaxPartyMemberIndex; index++)
    {
@@ -1761,6 +1827,8 @@ PAL_GetPlayerAttackStrength(
       w += gpGlobals->rgEquipmentEffect[i].rgwAttackStrength[wPlayerRole];
    }
 
+   w += PAL_SkillGetRoleExtraAttackBonus(wPlayerRole, w);
+
    return w;
 }
 
@@ -1825,6 +1893,8 @@ PAL_GetPlayerDefense(
       w += gpGlobals->rgEquipmentEffect[i].rgwDefense[wPlayerRole];
    }
 
+   w += PAL_SkillGetRoleExtraDefenseBonus(wPlayerRole, w);
+
    return w;
 }
 
@@ -1860,6 +1930,8 @@ PAL_GetPlayerDexterity(
    {
       w += gpGlobals->rgEquipmentEffect[i].rgwDexterity[wPlayerRole];
    }
+
+   w += PAL_SkillGetRoleExtraDexterityBonus(wPlayerRole, w);
 
    return w;
 }
@@ -1924,6 +1996,8 @@ PAL_GetPlayerPoisonResistance(
    {
       w += gpGlobals->rgEquipmentEffect[i].rgwPoisonResistance[wPlayerRole];
    }
+
+   w += PAL_ItemGetPoisonWardBonus(wPlayerRole);
 
    if (w > 100)
    {
@@ -2111,6 +2185,10 @@ PAL_AddMagic(
          //
          // already have this magic
          //
+         if (wPlayerRole == SKILL_ROLE_XIAOYAO && wMagic == 345)
+         {
+            PAL_SkillUnlockXiaoyaoShushanBasics();
+         }
          return FALSE;
       }
    }
@@ -2132,6 +2210,20 @@ PAL_AddMagic(
    }
 
    gpGlobals->g.PlayerRoles.rgwMagic[i][wPlayerRole] = wMagic;
+
+   if (wPlayerRole == SKILL_ROLE_XIAOYAO)
+   {
+      LPCWSTR pszName = PAL_GetWord(wMagic);
+      if (wMagic == 345 ||
+          (pszName != NULL &&
+           (wcsstr(pszName, L"御剑") != NULL ||
+            wcsstr(pszName, L"御劍") != NULL ||
+            wcsstr(pszName, L"天师符") != NULL ||
+            wcsstr(pszName, L"天師符") != NULL)))
+      {
+         PAL_SkillUnlockXiaoyaoShushanBasics();
+      }
+   }
    return TRUE;
 }
 
@@ -2195,6 +2287,12 @@ PAL_SetPlayerStatus(
 --*/
 {
    BOOL           fSuccess = TRUE;
+
+   if (PAL_EquipIsImmuneToStatus(wPlayerRole, wStatusID) ||
+       PAL_ItemIsImmuneToStatus(wPlayerRole, wStatusID))
+   {
+      return FALSE;
+   }
 
 #ifndef PAL_CLASSIC
    if (wStatusID == kStatusSlow &&
@@ -2366,6 +2464,23 @@ PAL_PlayerLevelUp(
 --*/
 {
    WORD          i;
+   WORD          prevMaxHP, prevMaxMP, prevAtk, prevMag, prevDef, prevDex, prevLuk;
+   BOOL          fRedesign = PAL_SkillRedesignEnabled();
+
+   //
+   // Record pre-growth base stats so level-up never clamps stats back down to an older cap
+   //
+   if (fRedesign)
+   {
+      PAL_EquipStripMaxHPMPForSave();
+   }
+   prevMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wPlayerRole];
+   prevMaxMP = gpGlobals->g.PlayerRoles.rgwMaxMP[wPlayerRole];
+   prevAtk   = gpGlobals->g.PlayerRoles.rgwAttackStrength[wPlayerRole];
+   prevMag   = gpGlobals->g.PlayerRoles.rgwMagicStrength[wPlayerRole];
+   prevDef   = gpGlobals->g.PlayerRoles.rgwDefense[wPlayerRole];
+   prevDex   = gpGlobals->g.PlayerRoles.rgwDexterity[wPlayerRole];
+   prevLuk   = gpGlobals->g.PlayerRoles.rgwFleeRate[wPlayerRole];
 
    //
    // Add the level
@@ -2376,29 +2491,45 @@ PAL_PlayerLevelUp(
       gpGlobals->g.PlayerRoles.rgwLevel[wPlayerRole] = MAX_LEVELS;
    }
 
-   for (i = 0; i < wNumLevel; i++)
+   if (fRedesign)
    {
-      //
-      // Increase player's stats
-      //
-      gpGlobals->g.PlayerRoles.rgwMaxHP[wPlayerRole] += 10 + RandomLong(0, 7);
-      gpGlobals->g.PlayerRoles.rgwMaxMP[wPlayerRole] += 8 + RandomLong(0, 5);
-      gpGlobals->g.PlayerRoles.rgwAttackStrength[wPlayerRole] += 4 + RandomLong(0, 1);
-      gpGlobals->g.PlayerRoles.rgwMagicStrength[wPlayerRole] += 4 + RandomLong(0, 1);
-      gpGlobals->g.PlayerRoles.rgwDefense[wPlayerRole] += 2 + RandomLong(0, 1);
-      gpGlobals->g.PlayerRoles.rgwDexterity[wPlayerRole] += 2 + RandomLong(0, 1);
-      gpGlobals->g.PlayerRoles.rgwFleeRate[wPlayerRole] += 2;
+      PAL_SkillApplyRoleLevelUpGrowth(wPlayerRole, wNumLevel);
+   }
+   else
+   {
+      for (i = 0; i < wNumLevel; i++)
+      {
+         //
+         // Increase player's stats
+         //
+         gpGlobals->g.PlayerRoles.rgwMaxHP[wPlayerRole] += 10 + RandomLong(0, 7);
+         gpGlobals->g.PlayerRoles.rgwMaxMP[wPlayerRole] += 8 + RandomLong(0, 5);
+         gpGlobals->g.PlayerRoles.rgwAttackStrength[wPlayerRole] += 4 + RandomLong(0, 1);
+         gpGlobals->g.PlayerRoles.rgwMagicStrength[wPlayerRole] += 4 + RandomLong(0, 1);
+         gpGlobals->g.PlayerRoles.rgwDefense[wPlayerRole] += 2 + RandomLong(0, 1);
+         gpGlobals->g.PlayerRoles.rgwDexterity[wPlayerRole] += 2 + RandomLong(0, 1);
+         gpGlobals->g.PlayerRoles.rgwFleeRate[wPlayerRole] += 2;
+      }
    }
 
-#define STAT_LIMIT(t) { if ((t) > 999) (t) = 999; }
-   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwMaxHP[wPlayerRole]);
-   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwMaxMP[wPlayerRole]);
-   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwAttackStrength[wPlayerRole]);
-   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwMagicStrength[wPlayerRole]);
-   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwDefense[wPlayerRole]);
-   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwDexterity[wPlayerRole]);
-   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwFleeRate[wPlayerRole]);
+#define STAT_LIMIT(t, prevVal) { \
+   WORD wCap = fRedesign ? 9999 : 999; \
+   if ((prevVal) > wCap) wCap = (prevVal); \
+   if ((t) > wCap) (t) = wCap; \
+}
+   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwMaxHP[wPlayerRole], prevMaxHP);
+   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwMaxMP[wPlayerRole], prevMaxMP);
+   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwAttackStrength[wPlayerRole], prevAtk);
+   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwMagicStrength[wPlayerRole], prevMag);
+   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwDefense[wPlayerRole], prevDef);
+   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwDexterity[wPlayerRole], prevDex);
+   STAT_LIMIT(gpGlobals->g.PlayerRoles.rgwFleeRate[wPlayerRole], prevLuk);
 #undef STAT_LIMIT
+
+   if (fRedesign)
+   {
+      PAL_EquipRestoreMaxHPMPAfterSave();
+   }
 
    //
    // Reset experience points to zero

@@ -55,10 +55,16 @@ PAL_GameUpdate(
       //
       if (gpGlobals->fEnteringScene)
       {
+         PAL_ItemClearTenMileGather();
          //
          // Run the script for entering the scene
          //
          gpGlobals->fEnteringScene = FALSE;
+
+         if (PAL_StoryRedesignEnabled())
+         {
+            PAL_StoryOnEnterScene(gpGlobals->wNumScene);
+         }
 
          i = gpGlobals->wNumScene - 1;
          gpGlobals->g.rgScene[i].wScriptOnEnter = PAL_RunTriggerScript(gpGlobals->g.rgScene[i].wScriptOnEnter, 0xFFFF);
@@ -235,6 +241,7 @@ PAL_GameUpdate(
    if (--gpGlobals->wChasespeedChangeCycles == 0)
    {
       gpGlobals->wChaseRange = 1;
+      PAL_ItemClearTenMileGather();
    }
 
    gpGlobals->dwFrameNum++;
@@ -287,10 +294,22 @@ PAL_GameUseItem(
             }
 
             //
-            // Run the script
+            // Run the redesigned item handler or fallback to vanilla script
             //
-            gpGlobals->g.rgObject[wObject].item.wScriptOnUse =
-               PAL_RunTriggerScript(gpGlobals->g.rgObject[wObject].item.wScriptOnUse, wPlayer);
+            {
+               BOOL fItemHandled = FALSE;
+               BOOL fItemSucceeded = FALSE;
+               fItemHandled = PAL_ItemTryUseOutOfBattle(wObject, wPlayer, &fItemSucceeded);
+               if (fItemHandled)
+               {
+                  g_fScriptSuccess = fItemSucceeded;
+               }
+               else
+               {
+                  gpGlobals->g.rgObject[wObject].item.wScriptOnUse =
+                     PAL_RunTriggerScript(gpGlobals->g.rgObject[wObject].item.wScriptOnUse, wPlayer);
+               }
+            }
 
             //
             // Remove the item if the item is consuming and the script succeeded
@@ -305,10 +324,22 @@ PAL_GameUseItem(
       else
       {
          //
-         // Run the script
+         // Run the redesigned item handler or fallback to vanilla script
          //
-         gpGlobals->g.rgObject[wObject].item.wScriptOnUse =
-            PAL_RunTriggerScript(gpGlobals->g.rgObject[wObject].item.wScriptOnUse, 0xFFFF);
+         {
+            BOOL fItemHandled = FALSE;
+            BOOL fItemSucceeded = FALSE;
+            fItemHandled = PAL_ItemTryUseOutOfBattle(wObject, 0xFFFF, &fItemSucceeded);
+            if (fItemHandled)
+            {
+               g_fScriptSuccess = fItemSucceeded;
+            }
+            else
+            {
+               gpGlobals->g.rgObject[wObject].item.wScriptOnUse =
+                  PAL_RunTriggerScript(gpGlobals->g.rgObject[wObject].item.wScriptOnUse, 0xFFFF);
+            }
+         }
 
          //
          // Remove the item if the item is consuming and the script succeeded
@@ -548,6 +579,11 @@ PAL_StartFrame(
    PAL_MakeScene();
    VIDEO_UpdateScreen(NULL);
 
+   if (PAL_StoryRedesignEnabled() && !gpGlobals->fNeedToFadeIn)
+   {
+      PAL_StoryOnSceneReady(gpGlobals->wNumScene);
+   }
+
    if (g_InputState.dwKeyPress & kKeyMenu)
    {
       //
@@ -590,6 +626,13 @@ PAL_StartFrame(
       //
       PAL_Search();
    }
+   else if (g_InputState.dwKeyPress & kKeyMinimap)
+   {
+      //
+      // Toggle minimap mode during active overworld exploration only
+      //
+      PAL_MinimapCycleMode();
+   }
    else if (g_InputState.dwKeyPress & kKeyFlee)
    {
       //
@@ -623,14 +666,22 @@ PAL_WaitForKeyInternal(
 {
    DWORD     dwTimeOut = SDL_GetTicks() + wTimeOut;
 
+   PAL_ProcessEvent();
+   if (PAL_IsFastForwarding())
+   {
+      PAL_ClearKeyState();
+      return;
+   }
+
    PAL_ClearKeyState();
 
    while (wTimeOut == 0 || !SDL_TICKS_PASSED(SDL_GetTicks(), dwTimeOut))
    {
-      UTIL_Delay(5);
+      PAL_CutsceneDelay(5);
 
-      if (g_InputState.dwKeyPress && fAllowAnyKey
-         || g_InputState.dwKeyPress & (kKeySearch | kKeyMenu))
+      if (PAL_IsFastForwarding() ||
+         (g_InputState.dwKeyPress && fAllowAnyKey) ||
+         (g_InputState.dwKeyPress & (kKeySearch | kKeyMenu)))
       {
          break;
       }

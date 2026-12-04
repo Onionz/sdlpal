@@ -129,6 +129,7 @@ PAL_PartyWalkTo(
 {
    int           xOffset, yOffset, i, dx, dy;
    DWORD         t;
+   BOOL          fSkippedDraw = FALSE;
 
    xOffset = x * 32 + h * 16 - PAL_X(gpGlobals->viewport) - PAL_X(gpGlobals->partyoffset);
    yOffset = y * 16 + h * 8 - PAL_Y(gpGlobals->viewport) - PAL_Y(gpGlobals->partyoffset);
@@ -137,14 +138,20 @@ PAL_PartyWalkTo(
 
    while (xOffset != 0 || yOffset != 0)
    {
-      PAL_DelayUntil(t);
-
-      t = SDL_GetTicks() + FRAME_TIME;
+      if (!PAL_IsFastForwarding())
+      {
+         PAL_CutsceneDelayUntil(t);
+         t = SDL_GetTicks() + FRAME_TIME;
+      }
+      else
+      {
+         PAL_ProcessEvent();
+      }
 
       //
       // Store trail
       //
-      for (i = 3; i >= 0; i--)
+      for (i = MAX_PARTY_AND_FOLLOWERS - 2; i >= 0; i--)
       {
          gpGlobals->rgTrail[i + 1] = gpGlobals->rgTrail[i];
       }
@@ -189,14 +196,31 @@ PAL_PartyWalkTo(
 
       PAL_UpdatePartyGestures(TRUE);
       PAL_GameUpdate(FALSE);
-      PAL_MakeScene();
-      VIDEO_UpdateScreen(NULL);
+      if (!PAL_IsFastForwarding())
+      {
+         PAL_MakeScene();
+         VIDEO_UpdateScreen(NULL);
+         fSkippedDraw = FALSE;
+      }
+      else
+      {
+         fSkippedDraw = TRUE;
+      }
 
       xOffset = x * 32 + h * 16 - PAL_X(gpGlobals->viewport) - PAL_X(gpGlobals->partyoffset);
       yOffset = y * 16 + h * 8 - PAL_Y(gpGlobals->viewport) - PAL_Y(gpGlobals->partyoffset);
    }
 
    PAL_UpdatePartyGestures(FALSE);
+
+   if (fSkippedDraw)
+   {
+      PAL_MakeScene();
+      if (!PAL_IsFastForwarding())
+      {
+         VIDEO_UpdateScreen(NULL);
+      }
+   }
 }
 
 static VOID
@@ -235,6 +259,7 @@ PAL_PartyRideEventObject(
    int              xOffset, yOffset, dx, dy, i;
    DWORD            t;
    LPEVENTOBJECT    p;
+   BOOL             fSkippedDraw = FALSE;
 
    p = &(gpGlobals->g.lprgEventObject[wEventObjectID - 1]);
 
@@ -245,9 +270,15 @@ PAL_PartyRideEventObject(
 
    while (xOffset != 0 || yOffset != 0)
    {
-      PAL_DelayUntil(t);
-
-      t = SDL_GetTicks() + FRAME_TIME;
+      if (!PAL_IsFastForwarding())
+      {
+         PAL_CutsceneDelayUntil(t);
+         t = SDL_GetTicks() + FRAME_TIME;
+      }
+      else
+      {
+         PAL_ProcessEvent();
+      }
 
       if (yOffset < 0)
       {
@@ -279,7 +310,7 @@ PAL_PartyRideEventObject(
       //
       // Store trail
       //
-      for (i = 3; i >= 0; i--)
+      for (i = MAX_PARTY_AND_FOLLOWERS - 2; i >= 0; i--)
       {
          gpGlobals->rgTrail[i + 1] = gpGlobals->rgTrail[i];
       }
@@ -298,11 +329,28 @@ PAL_PartyRideEventObject(
       p->y += dy;
 
       PAL_GameUpdate(FALSE);
-      PAL_MakeScene();
-      VIDEO_UpdateScreen(NULL);
+      if (!PAL_IsFastForwarding())
+      {
+         PAL_MakeScene();
+         VIDEO_UpdateScreen(NULL);
+         fSkippedDraw = FALSE;
+      }
+      else
+      {
+         fSkippedDraw = TRUE;
+      }
 
       xOffset = x * 32 + h * 16 - PAL_X(gpGlobals->viewport) - PAL_X(gpGlobals->partyoffset);
       yOffset = y * 16 + h * 8 - PAL_Y(gpGlobals->viewport) - PAL_Y(gpGlobals->partyoffset);
+   }
+
+   if (fSkippedDraw)
+   {
+      PAL_MakeScene();
+      if (!PAL_IsFastForwarding())
+      {
+         VIDEO_UpdateScreen(NULL);
+      }
    }
 }
 
@@ -388,10 +436,13 @@ PAL_MonsterChasePlayer(
       prevy = prevy * 16 + l * 8;
 
       //
-      // Is the party near to the event object?
+      // Is the party near to the event object? (Ten-Mile Fragrance gathers map-wide)
       //
-      if (abs(x) + abs(y) * 2 < wChaseRange * 32 * gpGlobals->wChaseRange)
+      if (PAL_ItemIsTenMileGatherActive() ||
+          abs(x) + abs(y) * 2 < wChaseRange * 32 * gpGlobals->wChaseRange)
       {
+         BOOL fTenMile = PAL_ItemIsTenMileGatherActive();
+         WORD wEffSpeed = fTenMile ? (WORD)(wSpeed + 1) : wSpeed;
          if (x < 0)
          {
             if (y < 0)
@@ -435,13 +486,23 @@ PAL_MonsterChasePlayer(
 
          if (fFloating)
          {
-            wMonsterSpeed = wSpeed;
+            wMonsterSpeed = wEffSpeed;
          }
          else
          {
             if (!PAL_CheckObstacle(PAL_XY(x, y), TRUE, wEventObjectID))
             {
-               wMonsterSpeed = wSpeed;
+               wMonsterSpeed = wEffSpeed;
+            }
+            else if (fTenMile && !PAL_CheckObstacle(PAL_XY(x, prevy), TRUE, wEventObjectID))
+            {
+               y = prevy;
+               wMonsterSpeed = wEffSpeed;
+            }
+            else if (fTenMile && !PAL_CheckObstacle(PAL_XY(prevx, y), TRUE, wEventObjectID))
+            {
+               x = prevx;
+               wMonsterSpeed = wEffSpeed;
             }
             else
             {
@@ -1158,6 +1219,7 @@ PAL_InterpretInstruction(
       //
       // Show the buy item menu
       //
+      PAL_ItemRefreshStageStores();
       PAL_MakeScene();
       VIDEO_UpdateScreen(NULL);
       PAL_BuyMenu(pScript->rgwOperand[0]);
@@ -1488,21 +1550,8 @@ PAL_InterpretInstruction(
          PAL_RLEBlitToSurface(pBG, gpScreen, pos);
          
          WORD wObject = gpGlobals->g.lprgStore[0].rgwItems[i];
-         static WORD wPrevImageIndex = 0xFFFF;
          static BYTE bufImage[2048];
-         if (gpGlobals->g.rgObject[wObject].item.wBitmap != wPrevImageIndex)
-         {
-            if (PAL_MKFReadChunk(bufImage, 2048,
-                                 gpGlobals->g.rgObject[wObject].item.wBitmap, gpGlobals->f.fpBALL) > 0)
-            {
-               wPrevImageIndex = gpGlobals->g.rgObject[wObject].item.wBitmap;
-            }
-            else
-            {
-               wPrevImageIndex = 0xFFFF;
-            }
-         }
-         if (wPrevImageIndex != 0xFFFF)
+         if (PAL_SkillLoadItemBitmap(wObject, bufImage, sizeof(bufImage)) > 0)
          {
             PAL_RLEBlitToSurface(bufImage, gpScreen, PAL_XY(PAL_X(pos)+8, PAL_Y(pos)+7));
          }
@@ -1687,7 +1736,7 @@ PAL_InterpretInstruction(
          x = PAL_X(gpGlobals->partyoffset);
          y = PAL_Y(gpGlobals->partyoffset);
 
-         for (i = 0; i < MAX_PLAYABLE_PLAYER_ROLES; i++)
+         for (i = 0; i < MAX_PARTY_AND_FOLLOWERS; i++)
          {
             gpGlobals->rgParty[i].x = x;
             gpGlobals->rgParty[i].y = y;
@@ -1978,6 +2027,7 @@ PAL_InterpretInstruction(
       //
       gpGlobals->wChasespeedChangeCycles = pScript->rgwOperand[0];
       gpGlobals->wChaseRange = 3;
+      PAL_ItemActivateTenMileGather();
       break;
 
    case 0x0064:
@@ -2092,7 +2142,7 @@ PAL_InterpretInstruction(
       //
       // Move the player to the specified position in one step
       //
-      for (i = 3; i >= 0; i--)
+      for (i = MAX_PARTY_AND_FOLLOWERS - 2; i >= 0; i--)
       {
          gpGlobals->rgTrail[i + 1] = gpGlobals->rgTrail[i];
       }
@@ -2166,14 +2216,38 @@ PAL_InterpretInstruction(
       // Set the player party
       //
       gpGlobals->wMaxPartyMemberIndex = 0;
-      for (i = 0; i < 3; i++)
+      if (PAL_StoryRedesignEnabled())
       {
-         if (pScript->rgwOperand[i] != 0)
+         WORD rgOps[4] = {
+            pScript->rgwOperand[0],
+            pScript->rgwOperand[1],
+            pScript->rgwOperand[2],
+            0
+         };
+         INT iPartyCnt = 0;
+         PAL_StoryFilterSetPartyOperands(gpGlobals->wNumScene,
+            &rgOps[0], &rgOps[1], &rgOps[2], &rgOps[3], &iPartyCnt);
+         for (i = 0; i < 4 && gpGlobals->wMaxPartyMemberIndex < MAX_PLAYERS_IN_PARTY; i++)
          {
-            gpGlobals->rgParty[gpGlobals->wMaxPartyMemberIndex].wPlayerRole =
-               pScript->rgwOperand[i] - 1;
+            if (rgOps[i] != 0)
+            {
+               gpGlobals->rgParty[gpGlobals->wMaxPartyMemberIndex].wPlayerRole =
+                  rgOps[i] - 1;
+               gpGlobals->wMaxPartyMemberIndex++;
+            }
+         }
+      }
+      else
+      {
+         for (i = 0; i < 3; i++)
+         {
+            if (pScript->rgwOperand[i] != 0)
+            {
+               gpGlobals->rgParty[gpGlobals->wMaxPartyMemberIndex].wPlayerRole =
+                  pScript->rgwOperand[i] - 1;
 
-            gpGlobals->wMaxPartyMemberIndex++;
+               gpGlobals->wMaxPartyMemberIndex++;
+            }
          }
       }
 
@@ -2194,6 +2268,25 @@ PAL_InterpretInstruction(
 
       memset(gpGlobals->rgPoisonStatus, 0, sizeof(gpGlobals->rgPoisonStatus));
       PAL_UpdateEquipments();
+      if ((PAL_SkillRedesignEnabled() || PAL_StoryRedesignEnabled()) &&
+          gpGlobals->wNumScene >= (gConfig.fIsWIN95 ? 165 : 162))
+      {
+         for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+         {
+            if (gpGlobals->rgParty[i].wPlayerRole == SKILL_ROLE_LINGER)
+            {
+               if (PAL_SkillRedesignEnabled() && !PAL_SkillIsLingerSnakeUnlocked())
+               {
+                  PAL_SkillUnlockLingerSnake();
+               }
+               if (PAL_StoryRedesignEnabled() && !PAL_StoryHasFlag(kStoryFlag_LingerSnakeAwakened))
+               {
+                  PAL_StorySetFlag(kStoryFlag_LingerSnakeAwakened);
+               }
+               break;
+            }
+         }
+      }
       break;
 
    case 0x0076:
@@ -2305,7 +2398,7 @@ PAL_InterpretInstruction(
             PAL_XY(PAL_X(gpGlobals->viewport) + x, PAL_Y(gpGlobals->viewport) + y);
          gpGlobals->partyoffset = PAL_XY(160, 112);
 
-         for (i = 0; i <= (short)gpGlobals->wMaxPartyMemberIndex + gpGlobals->nFollower; i++)
+         for (i = 0; i <= (short)gpGlobals->wMaxPartyMemberIndex + gpGlobals->nFollower && i < MAX_PARTY_AND_FOLLOWERS; i++)
          {
             gpGlobals->rgParty[i].x -= x;
             gpGlobals->rgParty[i].y -= y;
@@ -2320,6 +2413,7 @@ PAL_InterpretInstruction(
       else
       {
          DWORD time;
+         BOOL fSkippedDraw = FALSE;
 
          i = 0;
 
@@ -2341,7 +2435,7 @@ PAL_InterpretInstruction(
                x -= PAL_X(gpGlobals->viewport);
                y -= PAL_Y(gpGlobals->viewport);
 
-               for (j = 0; j <= (short)gpGlobals->wMaxPartyMemberIndex + gpGlobals->nFollower; j++)
+               for (j = 0; j <= (short)gpGlobals->wMaxPartyMemberIndex + gpGlobals->nFollower && j < MAX_PARTY_AND_FOLLOWERS; j++)
                {
                   gpGlobals->rgParty[j].x += x;
                   gpGlobals->rgParty[j].y += y;
@@ -2354,7 +2448,7 @@ PAL_InterpretInstruction(
                gpGlobals->partyoffset =
                   PAL_XY(PAL_X(gpGlobals->partyoffset) - x, PAL_Y(gpGlobals->partyoffset) - y);
 
-               for (j = 0; j <= (short)gpGlobals->wMaxPartyMemberIndex + gpGlobals->nFollower; j++)
+               for (j = 0; j <= (short)gpGlobals->wMaxPartyMemberIndex + gpGlobals->nFollower && j < MAX_PARTY_AND_FOLLOWERS; j++)
                {
                   gpGlobals->rgParty[j].x -= x;
                   gpGlobals->rgParty[j].y -= y;
@@ -2366,15 +2460,33 @@ PAL_InterpretInstruction(
                PAL_GameUpdate(FALSE);
             }
 
-            PAL_MakeScene();
-            VIDEO_UpdateScreen(NULL);
+            if (!PAL_IsFastForwarding())
+            {
+               PAL_MakeScene();
+               VIDEO_UpdateScreen(NULL);
+               fSkippedDraw = FALSE;
 
-            //
-            // Delay for one frame
-            //
-			PAL_DelayUntil(time);
-            time = SDL_GetTicks() + FRAME_TIME;
+               //
+               // Delay for one frame
+               //
+               PAL_CutsceneDelayUntil(time);
+               time = SDL_GetTicks() + FRAME_TIME;
+            }
+            else
+            {
+               fSkippedDraw = TRUE;
+               PAL_ProcessEvent();
+            }
          } while (++i < (SHORT)(pScript->rgwOperand[2]));
+
+         if (fSkippedDraw)
+         {
+            PAL_MakeScene();
+            if (!PAL_IsFastForwarding())
+            {
+               VIDEO_UpdateScreen(NULL);
+            }
+         }
       }
       break;
 
@@ -2512,7 +2624,7 @@ PAL_InterpretInstruction(
       //
       // Delay for a period
       //
-      UTIL_Delay(pScript->rgwOperand[0] * 80);
+      PAL_CutsceneDelay(pScript->rgwOperand[0] * 80);
       break;
 
    case 0x0086:
@@ -2712,28 +2824,43 @@ PAL_InterpretInstruction(
       //
       // Set follower of the party
       //
-      j=0;
-      for(i=0;i<2;i++)
-         if (pScript->rgwOperand[i] > 0)
+      j = 0;
+      {
+         int iBaseTrail = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 3 : 2;
+         for (i = 0; i < 2; i++)
          {
-            int curFollower = j = i+1;
-            gpGlobals->nFollower = curFollower;
-            gpGlobals->rgParty[gpGlobals->wMaxPartyMemberIndex + curFollower].wPlayerRole = pScript->rgwOperand[i];
-            
-            PAL_SetLoadFlags(kLoadPlayerSprite);
-            PAL_LoadResources();
-            
-            //
-            // Update the position and gesture for the follower
-            //
-            gpGlobals->rgParty[gpGlobals->wMaxPartyMemberIndex + curFollower].x =
-            gpGlobals->rgTrail[3+i].x - PAL_X(gpGlobals->viewport);
-            gpGlobals->rgParty[gpGlobals->wMaxPartyMemberIndex + curFollower].y =
-            gpGlobals->rgTrail[3+i].y - PAL_Y(gpGlobals->viewport);
-            gpGlobals->rgParty[gpGlobals->wMaxPartyMemberIndex + curFollower].wFrame =
-            gpGlobals->rgTrail[3+i].wDirection * 3;
+            if (pScript->rgwOperand[i] > 0)
+            {
+               int curFollower = j = i + 1;
+               int iPartyIdx = (int)gpGlobals->wMaxPartyMemberIndex + curFollower;
+               int iTrailIdx = iBaseTrail + curFollower;
+               if (iPartyIdx >= MAX_PARTY_AND_FOLLOWERS)
+               {
+                  break;
+               }
+               if (iTrailIdx >= MAX_PARTY_AND_FOLLOWERS)
+               {
+                  iTrailIdx = MAX_PARTY_AND_FOLLOWERS - 1;
+               }
+               gpGlobals->nFollower = curFollower;
+               gpGlobals->rgParty[iPartyIdx].wPlayerRole = pScript->rgwOperand[i];
+
+               PAL_SetLoadFlags(kLoadPlayerSprite);
+               PAL_LoadResources();
+
+               //
+               // Update the position and gesture for the follower
+               //
+               gpGlobals->rgParty[iPartyIdx].x =
+                  gpGlobals->rgTrail[iTrailIdx].x - PAL_X(gpGlobals->viewport);
+               gpGlobals->rgParty[iPartyIdx].y =
+                  gpGlobals->rgTrail[iTrailIdx].y - PAL_Y(gpGlobals->viewport);
+               gpGlobals->rgParty[iPartyIdx].wFrame =
+                  gpGlobals->rgTrail[iTrailIdx].wDirection * 3;
+            }
          }
-      if( j == 0 )
+      }
+      if (j == 0)
       {
          gpGlobals->nFollower = 0;
       }
@@ -2925,6 +3052,23 @@ PAL_InterpretInstruction(
                g_Battle.rgEnemy[i].flTimeMeter = 50;
                g_Battle.rgEnemy[i].iColorShift = 8;
 
+               if (PAL_SkillRedesignEnabled())
+               {
+                  PAL_ItemApplyBattleEnemyOverride(w, &g_Battle.rgEnemy[i].e);
+                  PAL_ItemSetBattleSlotMaxHP(i, g_Battle.rgEnemy[i].e.wHealth);
+                  if (PAL_ItemShouldSuppressVanillaBattleEndScript(w))
+                  {
+                     g_Battle.rgEnemy[i].wScriptOnBattleEnd = 0;
+                  }
+                  g_SkillBattle.wEnemyMaxHP[i] = g_Battle.rgEnemy[i].e.wHealth;
+                  g_SkillBattle.wEnemySlowPct[i] = 0;
+                  g_SkillBattle.wEnemySlowTurns[i] = 0;
+                  g_SkillBattle.wEnemyBleedDmg[i] = 0;
+                  g_SkillBattle.wEnemyBleedTurns[i] = 0;
+                  g_SkillBattle.bEnemyFlags[i] = (!g_SkillBattle.fDummyBattle &&
+                     (g_Battle.fIsBoss || PAL_EnemyIsBossByObjID(w))) ? ENEMY_FLAG_BOSS : 0;
+               }
+
                y--;
                if (y <= 0)
                {
@@ -3001,7 +3145,7 @@ PAL_InterpretInstruction(
       //
       // Set the positions of all party members to the same as the first one
       //
-      for (i = 0; i < MAX_PLAYABLE_PLAYER_ROLES; i++)
+      for (i = 0; i < MAX_PARTY_AND_FOLLOWERS; i++)
       {
          gpGlobals->rgTrail[i].wDirection = gpGlobals->wPartyDirection;
          gpGlobals->rgTrail[i].x = gpGlobals->rgParty[0].x + PAL_X(gpGlobals->viewport);
@@ -3174,6 +3318,25 @@ PAL_RunTriggerScript(
    fEnded = FALSE;
    g_fUpdatedInBattle = FALSE;
 
+   if (PAL_SkillRedesignEnabled())
+   {
+      if (wScriptEntry == SKILL_TEST_SCRIPT_DUMMY_1)
+      {
+         PAL_SkillStartDummyBattle(1);
+         return wScriptEntry;
+      }
+      if (wScriptEntry == SKILL_TEST_SCRIPT_DUMMY_3)
+      {
+         PAL_SkillStartDummyBattle(3);
+         return wScriptEntry;
+      }
+      if (wScriptEntry == SKILL_TEST_SCRIPT_TOGGLE_PROF)
+      {
+         PAL_SkillToggleTestProficiency();
+         return wScriptEntry;
+      }
+   }
+
    if (wEventObjectID == 0xFFFF)
    {
       wEventObjectID = wLastEventObject;
@@ -3186,6 +3349,13 @@ PAL_RunTriggerScript(
       pEvtObj = &(gpGlobals->g.lprgEventObject[wEventObjectID - 1]);
    }
 
+   if (PAL_SkillRedesignEnabled() && pEvtObj != NULL &&
+       (PAL_EquipTryHandleChestEvent(gpGlobals->wNumScene, wEventObjectID, &wNextScriptEntry) ||
+        PAL_ItemTryUpgradeDungeonJunkChest(gpGlobals->wNumScene, wEventObjectID, &wNextScriptEntry)))
+   {
+      return wNextScriptEntry;
+   }
+
    g_fScriptSuccess = TRUE;
 
    //
@@ -3195,6 +3365,23 @@ PAL_RunTriggerScript(
 
    while (wScriptEntry != 0 && !fEnded)
    {
+      if (PAL_StoryRedesignEnabled())
+      {
+         WORD wHandledEntry = wScriptEntry;
+         if (PAL_StoryOnScriptInstruction(&wHandledEntry, wEventObjectID))
+         {
+            if (wHandledEntry == wScriptEntry)
+            {
+               fEnded = TRUE;
+            }
+            else
+            {
+               wScriptEntry = wHandledEntry;
+            }
+            continue;
+         }
+      }
+
       pScript = &(gpGlobals->g.lprgScriptEntry[wScriptEntry]);
 
       UTIL_LogOutput(LOGLEVEL_DEBUG, "[SCRIPT] %.4x: %.4x %.4x %.4x %.4x\n", wScriptEntry,
@@ -3291,8 +3478,15 @@ PAL_RunTriggerScript(
 
             PAL_MakeScene();
 
-            VIDEO_UpdateScreen(NULL);
-            UTIL_Delay((pScript->rgwOperand[1] == 0) ? 60 : (pScript->rgwOperand[1] * 60));
+            if (!PAL_IsFastForwarding())
+            {
+               VIDEO_UpdateScreen(NULL);
+               PAL_CutsceneDelay((pScript->rgwOperand[1] == 0) ? 60 : (pScript->rgwOperand[1] * 60));
+            }
+            else
+            {
+               PAL_ProcessEvent();
+            }
          }
 
          wScriptEntry++;
@@ -3348,6 +3542,7 @@ PAL_RunTriggerScript(
          //
          {
             DWORD        time;
+            BOOL         fSkippedDraw = FALSE;
 
             PAL_ClearDialog(TRUE);
 
@@ -3355,9 +3550,15 @@ PAL_RunTriggerScript(
 
             for (i = 0; i < (pScript->rgwOperand[0] ? pScript->rgwOperand[0] : 1); i++)
             {
-               PAL_DelayUntil(time);
-
-               time = SDL_GetTicks() + FRAME_TIME;
+               if (!PAL_IsFastForwarding())
+               {
+                  PAL_CutsceneDelayUntil(time);
+                  time = SDL_GetTicks() + FRAME_TIME;
+               }
+               else if ((i & 3) == 0)
+               {
+                  PAL_ProcessEvent();
+               }
 
                if (pScript->rgwOperand[2])
                {
@@ -3365,8 +3566,25 @@ PAL_RunTriggerScript(
                }
 
                PAL_GameUpdate(pScript->rgwOperand[1] ? TRUE : FALSE);
+               if (!PAL_IsFastForwarding())
+               {
+                  PAL_MakeScene();
+                  VIDEO_UpdateScreen(NULL);
+                  fSkippedDraw = FALSE;
+               }
+               else
+               {
+                  fSkippedDraw = TRUE;
+               }
+            }
+
+            if (fSkippedDraw)
+            {
                PAL_MakeScene();
-               VIDEO_UpdateScreen(NULL);
+               if (!PAL_IsFastForwarding())
+               {
+                  VIDEO_UpdateScreen(NULL);
+               }
             }
          }
          wScriptEntry++;
@@ -3433,7 +3651,10 @@ PAL_RunTriggerScript(
          //
          PAL_ClearDialog(TRUE);
          VIDEO_RestoreScreen(gpScreen);
-         VIDEO_UpdateScreen(NULL);
+         if (!PAL_IsFastForwarding())
+         {
+            VIDEO_UpdateScreen(NULL);
+         }
          wScriptEntry++;
          break;
 
@@ -3454,7 +3675,10 @@ PAL_RunTriggerScript(
                   //
                   PAL_ClearDialog(TRUE);
                   VIDEO_RestoreScreen(gpScreen);
-                  VIDEO_UpdateScreen(NULL);
+                  if (!PAL_IsFastForwarding())
+                  {
+                     VIDEO_UpdateScreen(NULL);
+                  }
                }
 			   else
                   PAL_ShowDialogText(PAL_GetMsg(iMsg));

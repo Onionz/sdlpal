@@ -112,6 +112,12 @@
 		C63505D41EB4633000186049 /* Carbon.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C63505D01EB4630200186049 /* Carbon.framework */; };
 		C639992120455776005B20CE /* video_glsl.c in Sources */ = {isa = PBXBuildFile; fileRef = C639991F20455776005B20CE /* video_glsl.c */; };
 		A7F0C0D02E5A000100000001 /* video_gpu.c in Sources */ = {isa = PBXBuildFile; fileRef = A7F0C0D02E5A000100000002 /* video_gpu.c */; };
+		B8E1D2C33F6B000100000001 /* minimap.c in Sources */ = {isa = PBXBuildFile; fileRef = B8E1D2C33F6B000100000002 /* minimap.c */; };
+		B8E1D2C33F6B000100000010 /* skillredesign.c in Sources */ = {isa = PBXBuildFile; fileRef = B8E1D2C33F6B000100000011 /* skillredesign.c */; };
+		B8E1D2C33F6B000100000013 /* skillvfx.c in Sources */ = {isa = PBXBuildFile; fileRef = B8E1D2C33F6B000100000014 /* skillvfx.c */; };
+		B8E1D2C33F6B000100000016 /* storyredesign.c in Sources */ = {isa = PBXBuildFile; fileRef = B8E1D2C33F6B000100000017 /* storyredesign.c */; };
+		B8E1D2C33F6B000100000019 /* equipredesign.c in Sources */ = {isa = PBXBuildFile; fileRef = B8E1D2C33F6B00010000001A /* equipredesign.c */; };
+		B8E1D2C33F6B00010000001C /* itemredesign.c in Sources */ = {isa = PBXBuildFile; fileRef = B8E1D2C33F6B00010000001D /* itemredesign.c */; };
 		C63DF68B1EC50B7300C778B8 /* util.mm in Sources */ = {isa = PBXBuildFile; fileRef = C63DF68A1EC50B7300C778B8 /* util.mm */; };
 		C650609620F653B300397B73 /* glslp.c in Sources */ = {isa = PBXBuildFile; fileRef = C650609420F653B300397B73 /* glslp.c */; };
 		C65BC11D1CFAF1780037E9A2 /* overlay.c in Sources */ = {isa = PBXBuildFile; fileRef = C65BC11C1CFAF1780037E9A2 /* overlay.c */; };
@@ -560,6 +566,19 @@
 		A7F0C0D02E5A000100000002 /* video_gpu.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = video_gpu.c; sourceTree = "<group>"; };
 		A7F0C0D02E5A000100000003 /* video_gpu.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = video_gpu.h; sourceTree = "<group>"; };
 		A7F0C0D02E5A000100000004 /* video_gpu_shaders.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = video_gpu_shaders.h; sourceTree = "<group>"; };
+		B8E1D2C33F6B000100000002 /* minimap.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = minimap.c; sourceTree = "<group>"; };
+		B8E1D2C33F6B000100000003 /* minimap.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = minimap.h; sourceTree = "<group>"; };
+		B8E1D2C33F6B000100000011 /* skillredesign.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = skillredesign.c; sourceTree = "<group>"; };
+		B8E1D2C33F6B000100000012 /* skillredesign.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = skillredesign.h; sourceTree = "<group>"; };
+		B8E1D2C33F6B000100000014 /* skillvfx.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = skillvfx.c; sourceTree = "<group>"; };
+		B8E1D2C33F6B000100000015 /* skillvfx.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = skillvfx.h; sourceTree = "<group>"; };
+		B8E1D2C33F6B000100000017 /* storyredesign.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = storyredesign.c; sourceTree = "<group>"; };
+		B8E1D2C33F6B000100000018 /* storyredesign.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = storyredesign.h; sourceTree = "<group>"; };
+		B8E1D2C33F6B00010000001A /* equipredesign.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = equipredesign.c; sourceTree = "<group>"; };
+		B8E1D2C33F6B00010000001B /* equipredesign.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = equipredesign.h; sourceTree = "<group>"; };
+		B8E1D2C33F6B00010000001D /* itemredesign.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = itemredesign.c; sourceTree = "<group>"; };
+		B8E1D2C33F6B00010000001E /* itemredesign.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = itemredesign.h; sourceTree = "<group>"; };
+		B8E1D2C33F6B00010000001F /* equipicons_data.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = equipicons_data.h; sourceTree = "<group>"; };
 		C6399926204557B4005B20CE /* mini_glloader.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = mini_glloader.c; sourceTree = "<group>"; };
 		C6399927204557B4005B20CE /* mini_glloader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = mini_glloader.h; sourceTree = "<group>"; };
 		C63DF68A1EC50B7300C778B8 /* util.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = util.mm; sourceTree = "<group>"; };
@@ -926,6 +945,12 @@
 				7104FD660D772F6300A97E53 /* video.c */,
 				C639991F20455776005B20CE /* video_glsl.c */,
 				A7F0C0D02E5A000100000002 /* video_gpu.c */,
+				B8E1D2C33F6B000100000002 /* minimap.c */,
+				B8E1D2C33F6B000100000011 /* skillredesign.c */,
+				B8E1D2C33F6B000100000014 /* skillvfx.c */,
+				B8E1D2C33F6B000100000017 /* storyredesign.c */,
+				B8E1D2C33F6B00010000001A /* equipredesign.c */,
+				B8E1D2C33F6B00010000001D /* itemredesign.c */,
 				C6399926204557B4005B20CE /* mini_glloader.c */,
 				C650609420F653B300397B73 /* glslp.c */,
 				7104FD680D772F6300A97E53 /* yj1.c */,
@@ -1252,6 +1277,13 @@
 				C639992020455776005B20CE /* video_glsl.h */,
 				A7F0C0D02E5A000100000003 /* video_gpu.h */,
 				A7F0C0D02E5A000100000004 /* video_gpu_shaders.h */,
+				B8E1D2C33F6B000100000003 /* minimap.h */,
+				B8E1D2C33F6B000100000012 /* skillredesign.h */,
+				B8E1D2C33F6B000100000015 /* skillvfx.h */,
+				B8E1D2C33F6B000100000018 /* storyredesign.h */,
+				B8E1D2C33F6B00010000001B /* equipredesign.h */,
+				B8E1D2C33F6B00010000001E /* itemredesign.h */,
+				B8E1D2C33F6B00010000001F /* equipicons_data.h */,
 				C6399927204557B4005B20CE /* mini_glloader.h */,
 			);
 			name = Headers;
@@ -1874,6 +1906,12 @@
 				C650609620F653B300397B73 /* glslp.c in Sources */,
 				C639992120455776005B20CE /* video_glsl.c in Sources */,
 				A7F0C0D02E5A000100000001 /* video_gpu.c in Sources */,
+				B8E1D2C33F6B000100000001 /* minimap.c in Sources */,
+				B8E1D2C33F6B000100000010 /* skillredesign.c in Sources */,
+				B8E1D2C33F6B000100000013 /* skillvfx.c in Sources */,
+				B8E1D2C33F6B000100000016 /* storyredesign.c in Sources */,
+				B8E1D2C33F6B000100000019 /* equipredesign.c in Sources */,
+				B8E1D2C33F6B00010000001C /* itemredesign.c in Sources */,
 				C6CFDCCE23A858B800DEB8F9 /* control_audio_bandwidth.c in Sources */,
 				C6CFDD5623A858B800DEB8F9 /* repacketizer.c in Sources */,
 				C6CFDD1923A858B800DEB8F9 /* regularize_correlations_FLP.c in Sources */,

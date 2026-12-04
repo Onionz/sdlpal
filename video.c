@@ -1552,6 +1552,15 @@ VIDEO_FadeScreen(
    short             screenRealHeight = gpScreenReal->h;
    short             screenRealY = 0;
 
+   PAL_ProcessEvent();
+   if (PAL_IsFastForwarding())
+   {
+      g_wShakeTime = 0;
+      VIDEO_BackupScreen(gpScreen);
+      VIDEO_UpdateScreen(NULL);
+      return;
+   }
+
    //
    // Lock surface if needed
    //
@@ -1577,10 +1586,20 @@ VIDEO_FadeScreen(
       for (j = 0; j < 6; j++)
       {
          PAL_ProcessEvent();
-         while (!SDL_TICKS_PASSED(SDL_GetTicks(), time))
+         if (PAL_IsFastForwarding())
+         {
+            i = 12;
+            break;
+         }
+         while (!PAL_IsFastForwarding() && !SDL_TICKS_PASSED(SDL_GetTicks(), time))
          {
             PAL_ProcessEvent();
             SDL_Delay(5);
+         }
+         if (PAL_IsFastForwarding())
+         {
+            i = 12;
+            break;
          }
          time = SDL_GetTicks() + wSpeed;
 

@@ -118,6 +118,25 @@
 #            title shows which SDL_GPU driver is in use.
 #EnableGPU=0
 
+# EnableSkillRedesign: Enable the redesigned 3-school skill system, battle cross menu,
+#                      weapon-switching, in-place skill evolution, Holy attribute, and
+#                      3D passive gourd collection. Off by default to preserve vanilla behavior.
+#EnableSkillRedesign=0
+
+# EnableStoryRedesign: Enable the redesigned All-Survive HE storyline (Lin Tiannan Shushan hint,
+#                      Shushan & Trial Cave dual ultimate inheritance, pure Giant Toad, Capital
+#                      spider replacement, 3-tier Trial Cave Five Poison 5-Hall trials, and 4-hero HE).
+#                      Off by default to preserve vanilla behavior.
+#EnableStoryRedesign=0
+
+# EnableMinimap: Enable the overworld M-key corner minimap overlay (off by default to preserve
+#                vanilla behavior). Fast-forward uses Left Shift; Tab inspects enemy res.
+#EnableMinimap=0
+
+# SkipIntro: Skip the startup trademark, crane splash, and new-game opening (3.avi) animations.
+#            Off (0) by default to preserve vanilla behavior; set to 1 to skip.
+#SkipIntro=0
+
 # ScaleQuality: Indicates whether use bilinear filtering when stretching, only avilable when EnableGLSL=0
 #               In other case the shader handles it.
 #               With EnableGPU=1: 0 = nearest, 1 = bilinear, 2 = sharp bilinear (hard pixels of even

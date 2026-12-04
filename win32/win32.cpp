@@ -487,11 +487,20 @@ extern "C" int UTIL_Platform_Init(int argc, char* argv[])
 	}
 	else
 		g_wLanguage = MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL);
-	auto dlg = (LPCDLGTEMPLATE)LockResource(LoadResource(g_hInstance, FindResourceEx(g_hInstance, RT_DIALOG, MAKEINTRESOURCE(IDD_LAUNCHER), g_wLanguage)));
-	if (gConfig.fLaunchSetting && DialogBoxIndirect(GetModuleHandle(nullptr), dlg, nullptr, LauncherDialogProc) != IDOK)
-		return -1;
-	else
-		return 0;
+	HRSRC hRes = FindResourceEx(g_hInstance, RT_DIALOG, MAKEINTRESOURCE(IDD_LAUNCHER), g_wLanguage);
+	if (!hRes) hRes = FindResource(g_hInstance, MAKEINTRESOURCE(IDD_LAUNCHER), RT_DIALOG);
+	auto dlg = hRes ? (LPCDLGTEMPLATE)LockResource(LoadResource(g_hInstance, hRes)) : nullptr;
+	if (gConfig.fLaunchSetting)
+	{
+		if (!dlg)
+		{
+			gConfig.fLaunchSetting = FALSE;
+			return 0;
+		}
+		if (DialogBoxIndirect(GetModuleHandle(nullptr), dlg, nullptr, LauncherDialogProc) != IDOK)
+			return -1;
+	}
+	return 0;
 }
 
 extern "C" VOID UTIL_Platform_Quit(VOID) {}

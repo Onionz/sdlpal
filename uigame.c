@@ -38,6 +38,52 @@ static WORD GetSavedTimes(int iSaveSlot)
 	return wSavedTimes;
 }
 
+WORD
+PAL_GetLatestSaveSlot(
+   VOID
+)
+/*++
+  Purpose:
+
+    Find the most recently saved slot (1-5), or 0 if no valid save exists.
+
+  Parameters:
+
+    None.
+
+  Return value:
+
+    Save slot number (1-5) with the highest saved-times count, or 0 if none.
+
+--*/
+{
+   WORD wBestSlot = 0;
+   WORD wBestSavedTimes = 0;
+   int i;
+
+   for (i = 1; i <= 5; i++)
+   {
+      FILE *fp = UTIL_OpenFileAtPath(gConfig.pszSavePath, PAL_va(0, "%d.rpg", i));
+      if (fp != NULL)
+      {
+         WORD wSavedTimes = 0;
+         BOOL fValid = (fread(&wSavedTimes, sizeof(WORD), 1, fp) == 1);
+         fclose(fp);
+         if (fValid)
+         {
+            wSavedTimes = SDL_SwapLE16(wSavedTimes);
+            if (wBestSlot == 0 || wSavedTimes > wBestSavedTimes)
+            {
+               wBestSlot = (WORD)i;
+               wBestSavedTimes = wSavedTimes;
+            }
+         }
+      }
+   }
+
+   return wBestSlot;
+}
+
 VOID
 PAL_DrawOpeningMenuBackground(
    VOID
@@ -99,7 +145,8 @@ PAL_OpeningMenu(
 --*/
 {
    WORD          wItemSelected;
-   WORD          wDefaultItem     = 0;
+   WORD          wDefaultSaveSlot = PAL_GetLatestSaveSlot();
+   WORD          wDefaultItem     = (wDefaultSaveSlot != 0) ? 1 : 0;
    INT           w[2] = { PAL_WordWidth(MAINMENU_LABEL_NEWGAME), PAL_WordWidth(MAINMENU_LABEL_LOADGAME) };
 
    MENUITEM      rgMainMenuItem[2] = {
@@ -140,14 +187,14 @@ PAL_OpeningMenu(
          // Load game
          //
          VIDEO_BackupScreen(gpScreen);
-         wItemSelected = PAL_SaveSlotMenu(1);
+         wItemSelected = PAL_SaveSlotMenu(wDefaultSaveSlot != 0 ? wDefaultSaveSlot : 1);
          VIDEO_RestoreScreen(gpScreen);
          VIDEO_UpdateScreen(NULL);
          if (wItemSelected != MENUITEM_VALUE_CANCELLED)
          {
             break;
          }
-         wDefaultItem = 0;
+         wDefaultItem = (wDefaultSaveSlot != 0) ? 1 : 0;
       }
    }
 
@@ -157,7 +204,7 @@ PAL_OpeningMenu(
    AUDIO_PlayMusic(0, FALSE, 1);
    PAL_FadeOut(1);
 
-   if (wItemSelected == 0)
+   if (wItemSelected == 0 && !gConfig.fSkipIntro)
    {
       PAL_PlayAVI("3.avi");
    }
@@ -388,6 +435,220 @@ PAL_SwitchMenu(
    return (wReturnValue == MENUITEM_VALUE_CANCELLED) ? fEnabled : ((wReturnValue == 0) ? FALSE : TRUE);
 }
 
+static VOID
+PAL_ApplyVolumeSetting(
+   BOOL      fIsMusic,
+   INT       iVolume,
+   BOOL      fPrevMusicEnabled
+)
+{
+   if (fIsMusic)
+   {
+      AUDIO_SetMusicVolume(iVolume);
+      if (gConfig.eMIDISynth == SYNTH_NATIVE && gConfig.eMusicType == MUSIC_MIDI &&
+          AUDIO_MusicEnabled() != fPrevMusicEnabled)
+      {
+         AUDIO_PlayMusic(AUDIO_MusicEnabled() ? gpGlobals->wNumMusic : 0, AUDIO_MusicEnabled(), 0);
+      }
+   }
+   else
+   {
+      AUDIO_SetSoundVolume(iVolume);
+   }
+}
+
+static VOID
+PAL_VolumeMenu(
+   WORD      wTitleWord,
+   BOOL      fIsMusic
+)
+/*++
+  Purpose:
+
+    Show an interactive volume slider box (0% - 100%) for music or sound effects.
+
+  Parameters:
+
+    [IN]  wTitleWord - Word ID for the title (Music or Sound).
+    [IN]  fIsMusic   - TRUE to adjust music volume, FALSE to adjust sound volume.
+
+  Return value:
+
+    None.
+
+--*/
+{
+   LPBOX           lpBox;
+   SDL_Surface    *lpCleanBox;
+   SDL_Rect        boxRect;
+   INT             iOrigVolume = fIsMusic ? AUDIO_GetMusicVolume() : AUDIO_GetSoundVolume();
+   INT             iVolume = iOrigVolume;
+   BOOL            fDirty = TRUE;
+   BOOL            fSaved = FALSE;
+   PALDIRECTION    eHoldDir = kDirUnknown;
+   DWORD           dwHoldNextTick = 0;
+
+   lpBox = PAL_CreateBox(PAL_XY(131, 92), 2, 8, 0, TRUE);
+   if (lpBox == NULL)
+   {
+      return;
+   }
+
+   boxRect.x = PAL_X(lpBox->pos);
+   boxRect.y = PAL_Y(lpBox->pos);
+   boxRect.w = lpBox->wWidth;
+   boxRect.h = lpBox->wHeight;
+
+   lpCleanBox = VIDEO_DuplicateSurface(gpScreen, &boxRect);
+
+   g_bRenderPaused = TRUE;
+   PAL_ClearKeyState();
+
+   while (TRUE)
+   {
+      INT iNewVolume = iVolume;
+      DWORD dwNow = SDL_GetTicks();
+
+      if (fDirty)
+      {
+         WCHAR szValue[16];
+         SDL_Rect barFrame = { 146, 128, 124, 12 };
+         SDL_Rect barTrack = { 147, 129, 122, 10 };
+         SDL_Rect barFill  = { 148, 130, 0, 8 };
+         int k;
+
+         if (lpCleanBox != NULL)
+         {
+            VIDEO_Blit(lpCleanBox, NULL, gpScreen, &boxRect);
+         }
+
+         PAL_DrawText(PAL_GetWord(wTitleWord), PAL_XY(145, 104), MENUITEM_COLOR_SELECTED, TRUE, FALSE, FALSE);
+
+         PAL_swprintf(szValue, sizeof(szValue) / sizeof(WCHAR), L"%3d%%", iVolume);
+         PAL_DrawText(szValue, PAL_XY(238, 104),
+            iVolume > 0 ? MENUITEM_COLOR_CONFIRMED : MENUITEM_COLOR_INACTIVE,
+            TRUE, FALSE, FALSE);
+
+         VIDEO_FillRect(gpScreen, &barFrame, 0xBD);
+         VIDEO_FillRect(gpScreen, &barTrack, 0x00);
+
+         barFill.w = (iVolume * 120) / PAL_MAX_VOLUME;
+         if (barFill.w > 0)
+         {
+            VIDEO_FillRect(gpScreen, &barFill, 0x2C);
+         }
+
+         for (k = 1; k < 10; k++)
+         {
+            SDL_Rect tickRect = { 148 + k * 12, 130, 1, 8 };
+            VIDEO_FillRect(gpScreen, &tickRect, 0x00);
+         }
+
+         VIDEO_UpdateScreen(&boxRect);
+         fDirty = FALSE;
+      }
+
+      PAL_ProcessEvent();
+
+      if (g_InputState.dwKeyPress & kKeyMenu)
+      {
+         // Cancel and restore original volume
+         if (iVolume != iOrigVolume)
+         {
+            PAL_ApplyVolumeSetting(fIsMusic, iOrigVolume, AUDIO_MusicEnabled());
+         }
+         break;
+      }
+      else if (g_InputState.dwKeyPress & kKeySearch)
+      {
+         fSaved = TRUE;
+         break;
+      }
+
+      if (g_InputState.dwKeyPress & (kKeyLeft | kKeyDown))
+      {
+         iNewVolume -= 5;
+         eHoldDir = g_InputState.dir;
+         dwHoldNextTick = dwNow + 300;
+      }
+      else if (g_InputState.dwKeyPress & (kKeyRight | kKeyUp))
+      {
+         iNewVolume += 5;
+         eHoldDir = g_InputState.dir;
+         dwHoldNextTick = dwNow + 300;
+      }
+      else if (g_InputState.dwKeyPress & kKeyPgDn)
+      {
+         iNewVolume -= 20;
+      }
+      else if (g_InputState.dwKeyPress & kKeyPgUp)
+      {
+         iNewVolume += 20;
+      }
+      else if (g_InputState.dwKeyPress & kKeyHome)
+      {
+         iNewVolume = 0;
+      }
+      else if (g_InputState.dwKeyPress & kKeyEnd)
+      {
+         iNewVolume = PAL_MAX_VOLUME;
+      }
+      else if (g_InputState.dir != kDirUnknown && g_InputState.dir == eHoldDir && dwNow >= dwHoldNextTick)
+      {
+         if (eHoldDir == kDirWest || eHoldDir == kDirSouth)
+         {
+            iNewVolume -= 5;
+         }
+         else if (eHoldDir == kDirEast || eHoldDir == kDirNorth)
+         {
+            iNewVolume += 5;
+         }
+         dwHoldNextTick = dwNow + 70;
+      }
+      else if (g_InputState.dir == kDirUnknown)
+      {
+         eHoldDir = kDirUnknown;
+      }
+
+      PAL_ClearKeyState();
+
+      if (iNewVolume < 0)
+         iNewVolume = 0;
+      else if (iNewVolume > PAL_MAX_VOLUME)
+         iNewVolume = PAL_MAX_VOLUME;
+
+      if (iNewVolume != iVolume)
+      {
+         BOOL fPrevMusicEnabled = AUDIO_MusicEnabled();
+         iVolume = iNewVolume;
+         PAL_ApplyVolumeSetting(fIsMusic, iVolume, fPrevMusicEnabled);
+         if (!fIsMusic && iVolume > 0)
+         {
+            AUDIO_PlaySound(78);
+         }
+         fDirty = TRUE;
+      }
+
+      SDL_Delay(15);
+   }
+
+   g_bRenderPaused = FALSE;
+   PAL_ClearKeyState();
+
+   if (fSaved && iVolume != iOrigVolume)
+   {
+      PAL_SaveConfig();
+   }
+
+   if (lpCleanBox != NULL)
+   {
+      VIDEO_FreeSurface(lpCleanBox);
+   }
+
+   PAL_DeleteBox(lpBox);
+   VIDEO_UpdateScreen(&boxRect);
+}
+
 #ifndef PAL_CLASSIC
 
 static VOID
@@ -561,89 +822,90 @@ PAL_SystemMenu(
    //
    // Perform the menu.
    //
-   wReturnValue = PAL_ReadMenu(PAL_SystemMenu_OnItemChange, rgSystemMenuItem, nSystemMenuItem, gpGlobals->iCurSystemMenuItem, MENUITEM_COLOR);
-
-   if (wReturnValue == MENUITEM_VALUE_CANCELLED)
+   while (TRUE)
    {
-      //
-      // User cancelled the menu
-      //
-      PAL_DeleteBox(lpMenuBox);
-      VIDEO_UpdateScreen(&rect);
-      return FALSE;
-   }
+      wReturnValue = PAL_ReadMenu(PAL_SystemMenu_OnItemChange, rgSystemMenuItem, nSystemMenuItem, gpGlobals->iCurSystemMenuItem, MENUITEM_COLOR);
 
-   switch (wReturnValue)
-   {
-   case 1:
-      //
-      // Save game
-      //
-      iSlot = PAL_SaveSlotMenu(gpGlobals->bCurrentSaveSlot);
-
-      if (iSlot != MENUITEM_VALUE_CANCELLED)
+      if (wReturnValue == MENUITEM_VALUE_CANCELLED)
       {
-         WORD wSavedTimes = 0;
-         gpGlobals->bCurrentSaveSlot = (BYTE)iSlot;
+         //
+         // User cancelled the menu
+         //
+         PAL_DeleteBox(lpMenuBox);
+         VIDEO_UpdateScreen(&rect);
+         return FALSE;
+      }
 
-         for (i = 1; i <= 5; i++)
+      switch (wReturnValue)
+      {
+      case 1:
+         //
+         // Save game
+         //
+         iSlot = PAL_SaveSlotMenu(gpGlobals->bCurrentSaveSlot);
+
+         if (iSlot != MENUITEM_VALUE_CANCELLED)
          {
-            WORD curSavedTimes = GetSavedTimes(i);
-            if (curSavedTimes > wSavedTimes)
+            WORD wSavedTimes = 0;
+            gpGlobals->bCurrentSaveSlot = (BYTE)iSlot;
+
+            for (i = 1; i <= 5; i++)
             {
-               wSavedTimes = curSavedTimes;
+               WORD curSavedTimes = GetSavedTimes(i);
+               if (curSavedTimes > wSavedTimes)
+               {
+                  wSavedTimes = curSavedTimes;
+               }
             }
+            PAL_SaveGame(iSlot, wSavedTimes + 1);
          }
-         PAL_SaveGame(iSlot, wSavedTimes + 1);
-      }
-      break;
+         break;
 
-   case 2:
-      //
-      // Load game
-      //
-      iSlot = PAL_SaveSlotMenu(gpGlobals->bCurrentSaveSlot);
-      if (iSlot != MENUITEM_VALUE_CANCELLED)
-      {
-         AUDIO_PlayMusic(0, FALSE, 1);
-         PAL_FadeOut(1);
-         PAL_ReloadInNextTick(iSlot);
-      }
-      break;
+      case 2:
+         //
+         // Load game
+         //
+         iSlot = PAL_SaveSlotMenu(gpGlobals->bCurrentSaveSlot);
+         if (iSlot != MENUITEM_VALUE_CANCELLED)
+         {
+            AUDIO_PlayMusic(0, FALSE, 1);
+            PAL_FadeOut(1);
+            PAL_ReloadInNextTick(iSlot);
+         }
+         break;
 
-   case 3:
-      //
-      // Music
-      //
-      AUDIO_EnableMusic(PAL_SwitchMenu(AUDIO_MusicEnabled()));
-      if (gConfig.eMIDISynth == SYNTH_NATIVE && gConfig.eMusicType == MUSIC_MIDI)
-      {
-         AUDIO_PlayMusic(AUDIO_MusicEnabled() ? gpGlobals->wNumMusic : 0, AUDIO_MusicEnabled(), 0);
-      }
-      break;
+      case 3:
+         //
+         // Music volume
+         //
+         PAL_VolumeMenu(SYSMENU_LABEL_MUSIC, TRUE);
+         continue;
 
-   case 4:
-      //
-      // Sound
-      //
-      AUDIO_EnableSound(PAL_SwitchMenu(AUDIO_SoundEnabled()));
-      break;
+      case 4:
+         //
+         // Sound volume
+         //
+         PAL_VolumeMenu(SYSMENU_LABEL_SOUND, FALSE);
+         continue;
 
-   case 5:
-      //
-      // Quit
-      //
-      PAL_QuitGame();
-      break;
+      case 5:
+         //
+         // Quit
+         //
+         PAL_QuitGame();
+         break;
 
 #if !defined(PAL_CLASSIC)
-   case 6:
-      //
-      // Battle Mode
-      //
-      PAL_BattleSpeedMenu();
-      break;
+      case 6:
+         //
+         // Battle Mode
+         //
+         PAL_BattleSpeedMenu();
+         break;
 #endif
+      }
+
+      break;
    }
 
    PAL_DeleteBox(lpMenuBox);
@@ -683,7 +945,7 @@ PAL_InGameMagicMenu(
    //
    // Draw the player info boxes
    //
-   y = 45;
+   y = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 4 : 45;
 
    for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
    {
@@ -699,7 +961,7 @@ PAL_InGameMagicMenu(
    //
    for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
    {
-      assert(i <= MAX_PLAYERS_IN_PARTY);
+      assert(i < MAX_PLAYERS_IN_PARTY);
 
       rgMenuItem[i].wValue = i;
       rgMenuItem[i].wNumWord =
@@ -714,7 +976,7 @@ PAL_InGameMagicMenu(
    //
    // Draw the box
    //
-   PAL_CreateBox(PAL_XY(35, 62), gpGlobals->wMaxPartyMemberIndex, PAL_MenuTextMaxWidth(rgMenuItem, sizeof(rgMenuItem)/sizeof(MENUITEM)) - 1, 0, FALSE);
+   PAL_CreateBox(PAL_XY(35, 62), gpGlobals->wMaxPartyMemberIndex, PAL_MenuTextMaxWidth(rgMenuItem, gpGlobals->wMaxPartyMemberIndex + 1) - 1, 0, FALSE);
 
    w = PAL_ReadMenu(NULL, rgMenuItem, gpGlobals->wMaxPartyMemberIndex + 1, w, MENUITEM_COLOR);
 
@@ -736,6 +998,115 @@ start_magicmenu:
       }
 
       VIDEO_BackupScreen(gpScreen);
+
+      if (PAL_SkillRedesignEnabled() && PAL_SkillIsExtObjectID(wMagic))
+      {
+         SKILLID skillId = PAL_SkillIDFromObjectID(wMagic);
+         const SKILLDEF *def = PAL_SkillGetDef(skillId);
+         WORD wCasterRole = gpGlobals->rgParty[w].wPlayerRole;
+         WORD wCostMP = PAL_SkillGetCostMP(skillId, gpGlobals->g.PlayerRoles.rgwLevel[wCasterRole]);
+
+         if (def != NULL && def->tier == kSkillTierHeal &&
+             gpGlobals->g.PlayerRoles.rgwMP[wCasterRole] >= wCostMP)
+         {
+            WORD wMag = PAL_GetPlayerMagicStrength(wCasterRole);
+            WORD wDef = PAL_GetPlayerDefense(wCasterRole);
+            WORD wDex = PAL_GetPlayerDexterity(wCasterRole);
+            WORD wLuck = PAL_GetPlayerFleeRate(wCasterRole);
+
+            if (def->fApplyToAll)
+            {
+               for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+               {
+                  WORD wTRole = gpGlobals->rgParty[i].wPlayerRole;
+                  WORD wCurHP = gpGlobals->g.PlayerRoles.rgwHP[wTRole];
+                  WORD wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wTRole];
+                  SKILLHEALRESULT hr;
+                  if (wCurHP == 0) continue;
+                  PAL_SkillCalcHealSkill(skillId, wMag, wDef, wDex, wLuck, wCurHP, wMaxHP, -1, &hr);
+                  {
+                     DWORD dwNewHP = (DWORD)wCurHP + (DWORD)hr.iHealAmount;
+                     gpGlobals->g.PlayerRoles.rgwHP[wTRole] = (WORD)((dwNewHP > wMaxHP) ? wMaxHP : dwNewHP);
+                  }
+                  if (hr.fCleanse)
+                  {
+                     PAL_CurePoisonByLevel(wTRole, 3);
+                  }
+               }
+               gpGlobals->g.PlayerRoles.rgwMP[wCasterRole] -= wCostMP;
+               AUDIO_PlaySound(59);
+            }
+            else
+            {
+               WORD wPlayer = 0;
+               SDL_Rect rect;
+               while (wPlayer != MENUITEM_VALUE_CANCELLED)
+               {
+                  int xBase = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 4 : 45;
+                  y = xBase;
+                  for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+                  {
+                     PAL_PlayerInfoBox(PAL_XY(y, 165), gpGlobals->rgParty[i].wPlayerRole, 100,
+                        TIMEMETER_COLOR_DEFAULT, TRUE);
+                     y += 78;
+                  }
+                  rect.x = 0; rect.y = 158; rect.w = 320; rect.h = 6;
+                  VIDEO_RestoreScreen(gpScreen);
+                  PAL_RLEBlitToSurface(PAL_SpriteGetFrame(gpSpriteUI, SPRITENUM_CURSOR_UP),
+                     gpScreen, PAL_XY(xBase + 30 + 78 * wPlayer, rect.y));
+                  VIDEO_UpdateScreen(&rect);
+
+                  while (TRUE)
+                  {
+                     PAL_ClearKeyState();
+                     PAL_ProcessEvent();
+                     if (g_InputState.dwKeyPress & kKeyMenu)
+                     {
+                        wPlayer = MENUITEM_VALUE_CANCELLED;
+                        break;
+                     }
+                     else if (g_InputState.dwKeyPress & kKeySearch)
+                     {
+                        WORD wTRole = gpGlobals->rgParty[wPlayer].wPlayerRole;
+                        WORD wCurHP = gpGlobals->g.PlayerRoles.rgwHP[wTRole];
+                        WORD wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wTRole];
+                        SKILLHEALRESULT hr;
+                        PAL_SkillCalcHealSkill(skillId, wMag, wDef, wDex, wLuck, wCurHP, wMaxHP, -1, &hr);
+                        if (hr.fRevive && wCurHP == 0)
+                        {
+                           gpGlobals->g.PlayerRoles.rgwHP[wTRole] = (WORD)((hr.iHealAmount > wMaxHP) ? wMaxHP : hr.iHealAmount);
+                           gpGlobals->g.PlayerRoles.rgwMP[wCasterRole] -= wCostMP;
+                           AUDIO_PlaySound(59);
+                        }
+                        else if (!hr.fRevive && wCurHP > 0 && wCurHP < wMaxHP)
+                        {
+                           DWORD dwNewHP = (DWORD)wCurHP + (DWORD)hr.iHealAmount;
+                           gpGlobals->g.PlayerRoles.rgwHP[wTRole] = (WORD)((dwNewHP > wMaxHP) ? wMaxHP : dwNewHP);
+                           if (hr.fCleanse) PAL_CurePoisonByLevel(wTRole, 3);
+                           gpGlobals->g.PlayerRoles.rgwMP[wCasterRole] -= wCostMP;
+                           AUDIO_PlaySound(59);
+                        }
+                        if (gpGlobals->g.PlayerRoles.rgwMP[wCasterRole] < wCostMP)
+                        {
+                           wPlayer = MENUITEM_VALUE_CANCELLED;
+                        }
+                        break;
+                     }
+                     else if (g_InputState.dwKeyPress & (kKeyLeft | kKeyUp))
+                     {
+                        if (wPlayer > 0) { wPlayer--; break; }
+                     }
+                     else if (g_InputState.dwKeyPress & (kKeyRight | kKeyDown))
+                     {
+                        if (wPlayer < gpGlobals->wMaxPartyMemberIndex) { wPlayer++; break; }
+                     }
+                     SDL_Delay(1);
+                  }
+               }
+            }
+         }
+         continue;
+      }
 
       if (gpGlobals->g.rgObject[wMagic].magic.wFlags & kMagicFlagApplyToAll)
       {
@@ -768,10 +1139,11 @@ start_magicmenu:
 
          while (wPlayer != MENUITEM_VALUE_CANCELLED)
          {
+            int xBase = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 4 : 45;
             //
             // Redraw the player info boxes first
             //
-            y = 45;
+            y = xBase;
 
             for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
             {
@@ -791,7 +1163,7 @@ start_magicmenu:
             VIDEO_RestoreScreen(gpScreen);
 
             PAL_RLEBlitToSurface(PAL_SpriteGetFrame(gpSpriteUI, SPRITENUM_CURSOR_UP),
-               gpScreen, PAL_XY(75 + 78 * wPlayer, rect.y));
+               gpScreen, PAL_XY(xBase + 30 + 78 * wPlayer, rect.y));
 
             VIDEO_UpdateScreen(&rect);
 
@@ -863,7 +1235,7 @@ start_magicmenu:
       //
       // Redraw the player info boxes
       //
-      y = 45;
+      y = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 4 : 45;
 
       for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
       {
@@ -1151,8 +1523,7 @@ PAL_PlayerStatus(
          //
          // Draw the image
          //
-         if (PAL_MKFReadChunk(bufImage, PAL_RLEBUFSIZE,
-            gpGlobals->g.rgObject[w].item.wBitmap, gpGlobals->f.fpBALL) > 0)
+         if (PAL_SkillLoadItemBitmap(w, bufImage, PAL_RLEBUFSIZE) > 0)
          {
             PAL_RLEBlitToSurface(bufImage, gpScreen,
                PAL_XY_OFFSET(gConfig.ScreenLayout.RoleEquipImageBoxes[i], 1, 1));
@@ -1174,6 +1545,42 @@ PAL_PlayerStatus(
          BOOL fShadow = (gConfig.ScreenLayoutFlag[index] & DISABLE_SHADOW) ? FALSE : TRUE;
          BOOL fUse8x8Font = (gConfig.ScreenLayoutFlag[index] & USE_8x8_FONT) ? TRUE : FALSE;
          PAL_DrawText(PAL_GetWord(w), PAL_XY_OFFSET(gConfig.ScreenLayout.RoleEquipNames[i], offset, 0), STATUS_COLOR_EQUIPMENT, fShadow, FALSE, fUse8x8Font);
+      }
+
+      if (PAL_SkillRedesignEnabled() && PAL_SkillIsRedesignedRole((WORD)iPlayerRole))
+      {
+         WORD wMainHand = gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][iPlayerRole];
+         WORD wOffHand  = PAL_SkillGetOffhandWeapon((WORD)iPlayerRole);
+         WCHAR szLine1[32], szLine2[32];
+         int xLine2;
+
+         if (PAL_SkillRoleHasDualWeaponSlot((WORD)iPlayerRole))
+         {
+            wcscpy(szLine1, L"副手(W切换)");
+            wcscpy(szLine2, (wOffHand != 0) ? PAL_GetWord(wOffHand) : L"空手");
+         }
+         else if (wMainHand == 0 && wOffHand != 0)
+         {
+            wcscpy(szLine1, L"佩剑(W拔剑)");
+            wcscpy(szLine2, PAL_GetWord(wOffHand));
+         }
+         else if (wMainHand != 0)
+         {
+            wcscpy(szLine1, L"空手(W收剑)");
+            wcscpy(szLine2, L"气功防+20%");
+         }
+         else
+         {
+            wcscpy(szLine1, L"气功守势");
+            wcscpy(szLine2, L"空手防+20%");
+         }
+
+         xLine2 = 316 - (int)wcslen(szLine2) * 14;
+         if (xLine2 < 236) xLine2 = 236;
+         if (xLine2 > 246) xLine2 = 246;
+
+         PAL_DrawText(szLine1, PAL_XY(234, 2), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+         PAL_DrawText(szLine2, PAL_XY(xLine2, 18), STATUS_COLOR_EQUIPMENT, TRUE, FALSE, FALSE);
       }
 
       //
@@ -1228,16 +1635,48 @@ PAL_PlayerStatus(
       PAL_DrawNumber(gpGlobals->g.PlayerRoles.rgwMaxMP[iPlayerRole], 4,
          gConfig.ScreenLayout.RoleMaxMP, kNumColorBlue, kNumAlignRight);
 
-      PAL_DrawNumber(PAL_GetPlayerAttackStrength(iPlayerRole), 4,
-         gConfig.ScreenLayout.RoleStatusValues[0], kNumColorYellow, kNumAlignRight);
-      PAL_DrawNumber(PAL_GetPlayerMagicStrength(iPlayerRole), 4,
-         gConfig.ScreenLayout.RoleStatusValues[1], kNumColorYellow, kNumAlignRight);
-      PAL_DrawNumber(PAL_GetPlayerDefense(iPlayerRole), 4,
-         gConfig.ScreenLayout.RoleStatusValues[2], kNumColorYellow, kNumAlignRight);
-      PAL_DrawNumber(PAL_GetPlayerDexterity(iPlayerRole), 4,
-         gConfig.ScreenLayout.RoleStatusValues[3], kNumColorYellow, kNumAlignRight);
-      PAL_DrawNumber(PAL_GetPlayerFleeRate(iPlayerRole), 4,
-         gConfig.ScreenLayout.RoleStatusValues[4], kNumColorYellow, kNumAlignRight);
+      if (PAL_SkillRedesignEnabled() && PAL_SkillIsRedesignedRole((WORD)iPlayerRole))
+      {
+         WORD wMainHand = gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][iPlayerRole];
+         WORD wOffHand  = PAL_SkillGetOffhandWeapon((WORD)iPlayerRole);
+         WORD wAltWeapon = PAL_SkillRoleHasDualWeaponSlot((WORD)iPlayerRole)
+            ? wOffHand
+            : ((wMainHand != 0) ? 0 : wOffHand);
+         WORD rgMainStats[5] = {
+            PAL_GetPlayerAttackStrength(iPlayerRole),
+            PAL_GetPlayerMagicStrength(iPlayerRole),
+            PAL_GetPlayerDefense(iPlayerRole),
+            PAL_GetPlayerDexterity(iPlayerRole),
+            PAL_GetPlayerFleeRate(iPlayerRole)
+         };
+         WORD rgAltStats[5] = { 0, 0, 0, 0, 0 };
+
+         PAL_SkillGetRoleStatsWithWeapon((WORD)iPlayerRole, wAltWeapon,
+            &rgAltStats[0], &rgAltStats[1], &rgAltStats[2], &rgAltStats[3], &rgAltStats[4]);
+
+         for (i = 0; i < 5; i++)
+         {
+            PAL_DrawNumber(rgMainStats[i], 4,
+               PAL_XY_OFFSET(gConfig.ScreenLayout.RoleStatusValues[i], 0, -3),
+               kNumColorYellow, kNumAlignRight);
+            PAL_DrawNumber(rgAltStats[i], 4,
+               PAL_XY_OFFSET(gConfig.ScreenLayout.RoleStatusValues[i], 0, 6),
+               kNumColorCyan, kNumAlignRight);
+         }
+      }
+      else
+      {
+         PAL_DrawNumber(PAL_GetPlayerAttackStrength(iPlayerRole), 4,
+            gConfig.ScreenLayout.RoleStatusValues[0], kNumColorYellow, kNumAlignRight);
+         PAL_DrawNumber(PAL_GetPlayerMagicStrength(iPlayerRole), 4,
+            gConfig.ScreenLayout.RoleStatusValues[1], kNumColorYellow, kNumAlignRight);
+         PAL_DrawNumber(PAL_GetPlayerDefense(iPlayerRole), 4,
+            gConfig.ScreenLayout.RoleStatusValues[2], kNumColorYellow, kNumAlignRight);
+         PAL_DrawNumber(PAL_GetPlayerDexterity(iPlayerRole), 4,
+            gConfig.ScreenLayout.RoleStatusValues[3], kNumColorYellow, kNumAlignRight);
+         PAL_DrawNumber(PAL_GetPlayerFleeRate(iPlayerRole), 4,
+            gConfig.ScreenLayout.RoleStatusValues[4], kNumColorYellow, kNumAlignRight);
+      }
 
       //
       // Draw all poisons
@@ -1280,6 +1719,16 @@ PAL_PlayerStatus(
          {
             iCurrent++;
             break;
+         }
+         else if (PAL_SkillRedesignEnabled() &&
+                  PAL_SkillIsRedesignedRole((WORD)iPlayerRole) &&
+                  (g_InputState.dwKeyPress & kKeyThrowItem))
+         {
+            // W key (Diablo 2 style): swap Main <-> Offhand (or Xiaoyao Sword <-> Barehand stance)
+            if (PAL_SkillSwapWeaponsForRole((WORD)iPlayerRole))
+            {
+               break;
+            }
          }
       }
    }
@@ -1380,19 +1829,23 @@ PAL_ItemUseMenu(
       //
       // Draw the names of the players in the party
       //
-      for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
       {
-         if (i == sSelectedPlayer)
+         INT iNameY0 = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 8 : 16;
+         INT iNameStep = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 17 : 20;
+         for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
          {
-            bColor = bSelectedColor;
-         }
-         else
-         {
-            bColor = MENUITEM_COLOR;
-         }
+            if (i == sSelectedPlayer)
+            {
+               bColor = bSelectedColor;
+            }
+            else
+            {
+               bColor = MENUITEM_COLOR;
+            }
 
-         PAL_DrawText(PAL_GetWord(gpGlobals->g.PlayerRoles.rgwName[gpGlobals->rgParty[i].wPlayerRole]),
-            PAL_XY(125, 16 + 20 * i), bColor, TRUE, FALSE, FALSE);
+            PAL_DrawText(PAL_GetWord(gpGlobals->g.PlayerRoles.rgwName[gpGlobals->rgParty[i].wPlayerRole]),
+               PAL_XY(125, iNameY0 + iNameStep * i), bColor, TRUE, FALSE, FALSE);
+         }
       }
 
       PAL_RLEBlitToSurface(PAL_SpriteGetFrame(gpSpriteUI, SPRITENUM_ITEMBOX), gpScreen,
@@ -1405,8 +1858,7 @@ PAL_ItemUseMenu(
          //
          // Draw the picture of the item
          //
-         if (PAL_MKFReadChunk(bufImage, 2048,
-            gpGlobals->g.rgObject[wItemToUse].item.wBitmap, gpGlobals->f.fpBALL) > 0)
+         if (PAL_SkillLoadItemBitmap(wItemToUse, bufImage, sizeof(bufImage)) > 0)
          {
             PAL_RLEBlitToSurface(bufImage, gpScreen, PAL_XY(127, 88));
          }
@@ -1450,9 +1902,13 @@ PAL_ItemUseMenu(
             //
             // Redraw the selected item.
             //
-            PAL_DrawText(
-               PAL_GetWord(gpGlobals->g.PlayerRoles.rgwName[gpGlobals->rgParty[sSelectedPlayer].wPlayerRole]),
-               PAL_XY(125, 16 + 20 * sSelectedPlayer), bSelectedColor, FALSE, TRUE, FALSE);
+            {
+               INT iNameY0 = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 8 : 16;
+               INT iNameStep = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 17 : 20;
+               PAL_DrawText(
+                  PAL_GetWord(gpGlobals->g.PlayerRoles.rgwName[gpGlobals->rgParty[sSelectedPlayer].wPlayerRole]),
+                  PAL_XY(125, iNameY0 + iNameStep * sSelectedPlayer), bSelectedColor, FALSE, TRUE, FALSE);
+            }
          }
 
          PAL_ProcessEvent();
@@ -1542,8 +1998,7 @@ PAL_BuyMenu_OnItemChange(
    //
    x = 48, y = 15;
 
-   if (PAL_MKFReadChunk(bufImage, 2048,
-      gpGlobals->g.rgObject[wCurrentItem].item.wBitmap, gpGlobals->f.fpBALL) > 0)
+   if (PAL_SkillLoadItemBitmap(wCurrentItem, bufImage, sizeof(bufImage)) > 0)
    {
       PAL_RLEBlitToSurface(bufImage, gpScreen, PAL_XY(x, y));
    }
@@ -1816,6 +2271,7 @@ PAL_EquipItemMenu(
    int              iCurrentPlayer, i;
    BYTE             bColor, bSelectedColor;
    DWORD            dwColorChangeTime;
+   INT              iTargetWeaponSlot = 0;
 
    gpGlobals->wLastUnequippedItem = wItem;
 
@@ -1866,8 +2322,7 @@ PAL_EquipItemMenu(
       //
       // Draw the item picture
       //
-      if (PAL_MKFReadChunk(bufImage, 2048,
-         gpGlobals->g.rgObject[wItem].item.wBitmap, gpGlobals->f.fpBALL) > 0)
+      if (PAL_SkillLoadItemBitmap(wItem, bufImage, sizeof(bufImage)) > 0)
       {
          PAL_RLEBlitToSurface(bufImage, gpScreen, PAL_XY_OFFSET(gConfig.ScreenLayout.EquipImageBox, 8, 8));
       }
@@ -1905,14 +2360,163 @@ PAL_EquipItemMenu(
          }
       }
 
+      if (PAL_SkillRedesignEnabled() && PAL_SkillIsRedesignedRole(w))
+      {
+         BOOL fCanDual = PAL_SkillRoleHasDualWeaponSlot(w);
+         BOOL fIsHandWeapon = (wItem != 0) && PAL_SkillIsItemWeaponForRole(wItem, w);
+         WORD wMainHand = gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][w];
+         WORD wOffHand  = PAL_SkillGetOffhandWeapon(w);
+         WCHAR szOffLine[64];
+
+         // Strict weapon-type slot matching: same weapon type ONLY replaces same weapon type;
+         // missing weapon type adds into an empty slot without touching the other weapon type.
+         if (fCanDual && fIsHandWeapon)
+         {
+            iTargetWeaponSlot = PAL_SkillChooseWeaponEquipSlot(w, wItem);
+         }
+         else
+         {
+            iTargetWeaponSlot = 0;
+         }
+
+         if (fCanDual)
+         {
+            PAL_swprintf(szOffLine, sizeof(szOffLine) / sizeof(WCHAR), L"副手:%ls",
+               wOffHand != 0 ? PAL_GetWord(wOffHand) : L"空手");
+            PAL_DrawText(szOffLine, PAL_XY(92, 145), STATUS_COLOR_EQUIPMENT, TRUE, FALSE, FALSE);
+            if (fIsHandWeapon)
+            {
+               LPCWSTR szSlotAction;
+               BYTE bSlotColor = MENUITEM_COLOR_SELECTED;
+               if (iTargetWeaponSlot < 0)
+               {
+                  szSlotAction = L"同类武器只能替换同类";
+                  bSlotColor = 0x17;
+               }
+               else if (iTargetWeaponSlot == 1)
+               {
+                  szSlotAction = (wOffHand == 0) ? L"▶新增至副手槽(不动主手)" : L"▶替换副手同类武器";
+               }
+               else
+               {
+                  szSlotAction = (wMainHand == 0) ? L"▶装入主手槽" : L"▶替换主手同类武器";
+               }
+               PAL_DrawText(szSlotAction, PAL_XY(92, 165), bSlotColor, TRUE, FALSE, FALSE);
+            }
+         }
+         else
+         {
+            if (wMainHand == 0 && wOffHand != 0)
+            {
+               PAL_swprintf(szOffLine, sizeof(szOffLine) / sizeof(WCHAR), L"佩剑:%ls(已收)", PAL_GetWord(wOffHand));
+            }
+            else
+            {
+               wcscpy(szOffLine, L"副手:空手守势(防+20%)");
+            }
+            PAL_DrawText(szOffLine, PAL_XY(92, 145), STATUS_COLOR_EQUIPMENT, TRUE, FALSE, FALSE);
+            if (fIsHandWeapon)
+            {
+               PAL_DrawText(L"单武器槽(气功自动空手)", PAL_XY(92, 165), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+            }
+         }
+      }
+      else
+      {
+         iTargetWeaponSlot = 0;
+      }
+
       //
-      // Draw the stats of the currently selected player
+      // Draw the stats of the currently selected player (+ live equip delta preview!)
       //
-      PAL_DrawNumber(PAL_GetPlayerAttackStrength(w), 4, gConfig.ScreenLayout.EquipStatusValues[0], kNumColorCyan, kNumAlignRight);
-      PAL_DrawNumber(PAL_GetPlayerMagicStrength(w), 4, gConfig.ScreenLayout.EquipStatusValues[1], kNumColorCyan, kNumAlignRight);
-      PAL_DrawNumber(PAL_GetPlayerDefense(w), 4, gConfig.ScreenLayout.EquipStatusValues[2], kNumColorCyan, kNumAlignRight);
-      PAL_DrawNumber(PAL_GetPlayerDexterity(w), 4, gConfig.ScreenLayout.EquipStatusValues[3], kNumColorCyan, kNumAlignRight);
-      PAL_DrawNumber(PAL_GetPlayerFleeRate(w), 4, gConfig.ScreenLayout.EquipStatusValues[4], kNumColorCyan, kNumAlignRight);
+      {
+         WORD rgBaseStats[5];
+         BOOL fPreviewOffhand = PAL_SkillRedesignEnabled() &&
+            PAL_SkillRoleHasDualWeaponSlot(w) &&
+            wItem != 0 &&
+            PAL_SkillIsItemWeaponForRole(wItem, w) &&
+            (iTargetWeaponSlot == 1);
+
+         if (fPreviewOffhand)
+         {
+            PAL_SkillGetRoleStatsWithWeapon(w, PAL_SkillGetOffhandWeapon(w),
+               &rgBaseStats[0], &rgBaseStats[1], &rgBaseStats[2], &rgBaseStats[3], &rgBaseStats[4]);
+         }
+         else
+         {
+            rgBaseStats[0] = PAL_GetPlayerAttackStrength(w);
+            rgBaseStats[1] = PAL_GetPlayerMagicStrength(w);
+            rgBaseStats[2] = PAL_GetPlayerDefense(w);
+            rgBaseStats[3] = PAL_GetPlayerDexterity(w);
+            rgBaseStats[4] = PAL_GetPlayerFleeRate(w);
+         }
+
+         for (i = 0; i < 5; i++)
+         {
+            PAL_DrawNumber(rgBaseStats[i], 4, gConfig.ScreenLayout.EquipStatusValues[i],
+               fPreviewOffhand ? kNumColorYellow : kNumColorCyan, kNumAlignRight);
+         }
+
+         if (PAL_SkillRedesignEnabled() && wItem != 0 && PAL_SkillCanRoleEquipItem(wItem, w) && iTargetWeaponSlot >= 0)
+         {
+            BOOL fIsHandWeapon = PAL_SkillIsItemWeaponForRole(wItem, w);
+            WORD wOldItem = 0;
+            SHORT sNew[5] = { 0, 0, 0, 0, 0 };
+            SHORT sOld[5] = { 0, 0, 0, 0, 0 };
+
+            if (fIsHandWeapon)
+            {
+               if (fPreviewOffhand)
+               {
+                  wOldItem = PAL_SkillGetOffhandWeapon(w);
+               }
+               else if (!PAL_SkillRoleHasDualWeaponSlot(w) &&
+                        gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][w] == 0 &&
+                        PAL_SkillGetOffhandWeapon(w) != 0)
+               {
+                  wOldItem = PAL_SkillGetOffhandWeapon(w);
+               }
+               else
+               {
+                  wOldItem = gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][w];
+               }
+            }
+            else
+            {
+               INT iPart = PAL_SkillGetItemBodyPart(wItem);
+               if (iPart >= 0 && iPart < MAX_PLAYER_EQUIPMENTS)
+               {
+                  wOldItem = gpGlobals->g.PlayerRoles.rgwEquipment[iPart][w];
+               }
+            }
+
+            PAL_SkillGetItemStatBonuses(wItem,    &sNew[0], &sNew[1], &sNew[2], &sNew[3], &sNew[4]);
+            PAL_SkillGetItemStatBonuses(wOldItem, &sOld[0], &sOld[1], &sOld[2], &sOld[3], &sOld[4]);
+
+            for (i = 0; i < 5; i++)
+            {
+               INT iDelta = (INT)sNew[i] - (INT)sOld[i];
+               if (iDelta != 0)
+               {
+                  WCHAR szDelta[16];
+                  BYTE bDeltaColor = (iDelta > 0) ? 0x5F : 0x17;
+                  int xPos = 286;
+                  if (iDelta > 0)
+                  {
+                     PAL_swprintf(szDelta, sizeof(szDelta) / sizeof(WCHAR), L"+%d", iDelta);
+                  }
+                  else
+                  {
+                     PAL_swprintf(szDelta, sizeof(szDelta) / sizeof(WCHAR), L"%d", iDelta);
+                  }
+                  if (wcslen(szDelta) >= 4) xPos = 284;
+                  PAL_DrawText(szDelta,
+                     PAL_XY(xPos, PAL_Y(gConfig.ScreenLayout.EquipStatusValues[i]) - 4),
+                     bDeltaColor, TRUE, FALSE, FALSE);
+               }
+            }
+         }
+      }
 
       //
       // Draw a box for player selection
@@ -1928,7 +2532,7 @@ PAL_EquipItemMenu(
 
          if (iCurrentPlayer == i)
          {
-            if (gpGlobals->g.rgObject[wItem].item.wFlags & (kItemFlagEquipableByPlayerRole_First << w))
+            if (PAL_SkillCanRoleEquipItem(wItem, w))
             {
                bColor = bSelectedColor;
             }
@@ -1939,7 +2543,7 @@ PAL_EquipItemMenu(
          }
          else
          {
-            if (gpGlobals->g.rgObject[wItem].item.wFlags & (kItemFlagEquipableByPlayerRole_First << w))
+            if (PAL_SkillCanRoleEquipItem(wItem, w))
             {
                bColor = MENUITEM_COLOR;
             }
@@ -1998,7 +2602,7 @@ PAL_EquipItemMenu(
             //
             w = gpGlobals->rgParty[iCurrentPlayer].wPlayerRole;
 
-            if (gpGlobals->g.rgObject[wItem].item.wFlags & (kItemFlagEquipableByPlayerRole_First << w))
+            if (PAL_SkillCanRoleEquipItem(wItem, w))
             {
                PAL_DrawText(PAL_GetWord(gpGlobals->g.PlayerRoles.rgwName[w]),
                   PAL_XY_OFFSET(gConfig.ScreenLayout.EquipRoleListBox, 13, 13 + 18 * iCurrentPlayer), bSelectedColor, TRUE, TRUE, FALSE);
@@ -2042,14 +2646,52 @@ PAL_EquipItemMenu(
       {
          w = gpGlobals->rgParty[iCurrentPlayer].wPlayerRole;
 
-         if (gpGlobals->g.rgObject[wItem].item.wFlags & (kItemFlagEquipableByPlayerRole_First << w))
+         if (PAL_SkillCanRoleEquipItem(wItem, w))
          {
-            //
-            // Run the equip script
-            //
-            gpGlobals->g.rgObject[wItem].item.wScriptOnEquip =
-               PAL_RunTriggerScript(gpGlobals->g.rgObject[wItem].item.wScriptOnEquip,
-                  gpGlobals->rgParty[iCurrentPlayer].wPlayerRole);
+            BOOL fDualWeapon = PAL_SkillRedesignEnabled() &&
+               PAL_SkillRoleHasDualWeaponSlot(w) &&
+               PAL_SkillIsItemWeaponForRole(wItem, w);
+            INT iSlot = fDualWeapon ? PAL_SkillChooseWeaponEquipSlot(w, wItem) : 0;
+
+            if (fDualWeapon && iSlot < 0)
+            {
+               // Strict rule: cannot overwrite a different weapon type
+            }
+            else if (fDualWeapon && iSlot == 1)
+            {
+               WORD wPrevOff = 0;
+               if (PAL_SkillEquipOffhandWeaponForRole(w, wItem, &wPrevOff))
+               {
+                  if (wPrevOff != 0)
+                  {
+                     gpGlobals->wLastUnequippedItem = wPrevOff;
+                  }
+                  else if (PAL_GetItemAmount(wItem) <= 0)
+                  {
+                     gpGlobals->wLastUnequippedItem = 0;
+                  }
+               }
+            }
+            else
+            {
+               if (PAL_SkillRedesignEnabled() &&
+                   !PAL_SkillRoleHasDualWeaponSlot(w) &&
+                   PAL_SkillIsItemWeaponForRole(wItem, w))
+               {
+                  // Enforce Xiaoyao single-weapon invariant if his previous sword was sheathed
+                  PAL_SkillClearXiaoyaoStowedWeapon();
+               }
+
+               //
+               // Run the equip script (or redesigned equip table handler for vanilla + new items)
+               //
+               if (!PAL_EquipTryEquipItem(wItem, w))
+               {
+                  gpGlobals->g.rgObject[wItem].item.wScriptOnEquip =
+                     PAL_RunTriggerScript(gpGlobals->g.rgObject[wItem].item.wScriptOnEquip,
+                        gpGlobals->rgParty[iCurrentPlayer].wPlayerRole);
+               }
+            }
          }
       }
    }

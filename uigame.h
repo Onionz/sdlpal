@@ -32,6 +32,11 @@ PAL_DrawOpeningMenuBackground(
    VOID
 );
 
+WORD
+PAL_GetLatestSaveSlot(
+   VOID
+);
+
 INT
 PAL_OpeningMenu(
    VOID

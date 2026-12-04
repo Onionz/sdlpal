@@ -471,6 +471,8 @@ PAL_RNGPlay(
    uint8_t        *rng = (uint8_t *)malloc(65000);
    uint8_t        *buf = (uint8_t *)malloc(65000);
    FILE           *fp = UTIL_OpenRequiredFile("rng.mkf");
+   int            nDecoded = 0;
+   BOOL           fSkippedRender = FALSE;
 
    //
    // Avoid losing the last frame
@@ -493,10 +495,28 @@ PAL_RNGPlay(
          break;
       }
 
+      if ((nDecoded++ & 7) == 0)
+      {
+         PAL_ProcessEvent();
+      }
+
+      if (PAL_IsFastForwarding())
+      {
+         if (gpGlobals->fNeedToFadeIn)
+         {
+            PAL_SetPalette(gpGlobals->wNumPalette, gpGlobals->fNightPalette);
+            gpGlobals->fNeedToFadeIn = FALSE;
+         }
+         fSkippedRender = TRUE;
+         iTime = SDL_GetPerformanceCounter();
+         continue;
+      }
+
       //
       // Update the screen
       //
       VIDEO_UpdateScreen(NULL);
+      fSkippedRender = FALSE;
 
       //
       // Fade in the screen if needed
@@ -511,7 +531,12 @@ PAL_RNGPlay(
       //
       // Delay for a while
       //
-	  PAL_DelayUntilPC(iTime);
+      PAL_CutsceneDelayUntilPC(iTime);
+   }
+
+   if (fSkippedRender)
+   {
+      VIDEO_UpdateScreen(NULL);
    }
 
    fclose(fp);

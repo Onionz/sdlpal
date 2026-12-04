@@ -203,8 +203,8 @@ AUDIO_OpenDevice(
    }
 
    gAudioDevice.fOpened = FALSE;
-   gAudioDevice.fMusicEnabled = TRUE;
-   gAudioDevice.fSoundEnabled = TRUE;
+   gAudioDevice.fMusicEnabled = (gConfig.iMusicVolume > 0);
+   gAudioDevice.fSoundEnabled = (gConfig.iSoundVolume > 0);
    gAudioDevice.iMusicVolume = gConfig.iMusicVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
    gAudioDevice.iSoundVolume = gConfig.iSoundVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
    if(gConfig.eMIDISynth == SYNTH_NATIVE)
@@ -512,6 +512,80 @@ AUDIO_DecreaseVolume(
    gAudioDevice.iSoundVolume = gConfig.iSoundVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
    if(gConfig.eMIDISynth == SYNTH_NATIVE)
    MIDI_SetVolume(gConfig.iMusicVolume);
+}
+
+INT
+AUDIO_GetMusicVolume(
+   VOID
+)
+{
+   INT iVolume;
+
+   if (!gAudioDevice.fMusicEnabled)
+   {
+      return 0;
+   }
+
+   iVolume = gConfig.iMusicVolume;
+   if (iVolume < 0)
+      iVolume = 0;
+   else if (iVolume > PAL_MAX_VOLUME)
+      iVolume = PAL_MAX_VOLUME;
+   return iVolume;
+}
+
+INT
+AUDIO_GetSoundVolume(
+   VOID
+)
+{
+   INT iVolume;
+
+   if (!gAudioDevice.fSoundEnabled)
+   {
+      return 0;
+   }
+
+   iVolume = gConfig.iSoundVolume;
+   if (iVolume < 0)
+      iVolume = 0;
+   else if (iVolume > PAL_MAX_VOLUME)
+      iVolume = PAL_MAX_VOLUME;
+   return iVolume;
+}
+
+VOID
+AUDIO_SetMusicVolume(
+   INT    iVolume
+)
+{
+   if (iVolume < 0)
+      iVolume = 0;
+   else if (iVolume > PAL_MAX_VOLUME)
+      iVolume = PAL_MAX_VOLUME;
+
+   gConfig.iMusicVolume = iVolume;
+   gAudioDevice.fMusicEnabled = (iVolume > 0) ? TRUE : FALSE;
+   gAudioDevice.iMusicVolume = iVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
+   if (gConfig.eMIDISynth == SYNTH_NATIVE)
+   {
+      MIDI_SetVolume(iVolume);
+   }
+}
+
+VOID
+AUDIO_SetSoundVolume(
+   INT    iVolume
+)
+{
+   if (iVolume < 0)
+      iVolume = 0;
+   else if (iVolume > PAL_MAX_VOLUME)
+      iVolume = PAL_MAX_VOLUME;
+
+   gConfig.iSoundVolume = iVolume;
+   gAudioDevice.fSoundEnabled = (iVolume > 0) ? TRUE : FALSE;
+   gAudioDevice.iSoundVolume = iVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
 }
 
 VOID

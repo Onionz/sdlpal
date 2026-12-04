@@ -26,11 +26,67 @@ static struct MAGICITEM
    WORD         wMagic;
    WORD         wMP;
    BOOL         fEnabled;
-} rgMagicItem[MAX_PLAYER_MAGICS];
+   BOOL         fWeaponMismatch;
+   BOOL         fProfLocked;
+} rgMagicItem[64];
 
 static int     g_iNumMagic = 0;
 static int     g_iCurrentItem = 0;
 static WORD    g_wPlayerMP = 0;
+static WORD    g_wMagicMenuRole = 0;
+
+static LPCWSTR
+PAL_MagicMenuGetItemName(
+   WORD         wMagic
+)
+{
+   if (PAL_SkillRedesignEnabled() && PAL_SkillIsExtObjectID(wMagic))
+   {
+      WORD wLevel = (gpGlobals != NULL) ? gpGlobals->g.PlayerRoles.rgwLevel[g_wMagicMenuRole] : 1;
+      if (wLevel == 0) wLevel = 1;
+      return PAL_SkillGetDisplayName(PAL_SkillIDFromObjectID(wMagic), wLevel);
+   }
+   return PAL_GetWord(wMagic);
+}
+
+static INT
+PAL_MagicCalcTextWidthPx(
+   LPCWSTR         pszText
+)
+{
+   INT w = 0;
+   if (pszText == NULL) return 0;
+   while (*pszText != L'\0')
+   {
+      w += (*pszText < 0x100) ? 8 : 16;
+      pszText++;
+   }
+   return w;
+}
+
+static VOID
+PAL_MagicCopyClippedByWidth(
+   LPCWSTR         pszSrc,
+   WCHAR          *pszOut,
+   size_t          cchOut,
+   INT             iMaxPx
+)
+{
+   size_t i = 0;
+   INT w = 0;
+   if (pszOut == NULL || cchOut == 0) return;
+   pszOut[0] = L'\0';
+   if (pszSrc == NULL) return;
+   while (pszSrc[i] != L'\0' && pszSrc[i] != L'*' && i + 1 < cchOut)
+   {
+      INT cw = (pszSrc[i] < 0x100) ? 8 : 16;
+      if (w + cw > iMaxPx) break;
+      pszOut[i] = pszSrc[i];
+      w += cw;
+      i++;
+   }
+   pszOut[i] = L'\0';
+}
 
 WORD
 PAL_MagicSelectionMenuUpdate(
@@ -108,6 +164,16 @@ PAL_MagicSelectionMenuUpdate(
    //
    // Make sure the current menu item index is in bound
    //
+   if (g_iNumMagic <= 0)
+   {
+      PAL_CreateBoxWithShadow(PAL_XY(10, 42 + iBoxYOffset), iLinesPerPage - 1, 16, 1, FALSE, 0);
+      if (g_InputState.dwKeyPress & (kKeyMenu | kKeySearch))
+      {
+         return 0;
+      }
+      return 0xFFFF;
+   }
+
    if (g_iCurrentItem + item_delta < 0)
       g_iCurrentItem = 0;
    else if (g_iCurrentItem + item_delta >= g_iNumMagic)
@@ -120,7 +186,131 @@ PAL_MagicSelectionMenuUpdate(
    //
    PAL_CreateBoxWithShadow(PAL_XY(10, 42 + iBoxYOffset), iLinesPerPage - 1, 16, 1, FALSE, 0);
 
-   if (!gConfig.fIsWIN95)
+   if (PAL_SkillRedesignEnabled() && PAL_SkillIsExtObjectID(rgMagicItem[g_iCurrentItem].wMagic))
+   {
+      SKILLID skillId = PAL_SkillIDFromObjectID(rgMagicItem[g_iCurrentItem].wMagic);
+      const SKILLDEF *def = PAL_SkillGetDef(skillId);
+      WORD wLevel = (gpGlobals != NULL) ? gpGlobals->g.PlayerRoles.rgwLevel[g_wMagicMenuRole] : 1;
+      if (wLevel == 0) wLevel = 1;
+
+      if (def != NULL)
+      {
+         BOOL fHasSecondLine = FALSE;
+         if (rgMagicItem[g_iCurrentItem].fWeaponMismatch)
+         {
+            PAL_DrawText(L"武器不合适（下菜单可切换）", PAL_XY(100, 19), 0x17, TRUE, FALSE, FALSE);
+            fHasSecondLine = TRUE;
+         }
+         else if (rgMagicItem[g_iCurrentItem].fProfLocked)
+         {
+            WCHAR szProg[96];
+            szProg[0] = L'\0';
+            PAL_SkillGetPrereqHint(skillId, szProg, sizeof(szProg) / sizeof(WCHAR));
+            if (szProg[0] != L'\0')
+            {
+               PAL_DrawText(szProg, PAL_XY(100, 19), 0x2C, TRUE, FALSE, FALSE);
+               fHasSecondLine = TRUE;
+            }
+         }
+         else if (def->wMasterProf > 0)
+         {
+            WCHAR szProg[96];
+            WORD wCurProf = PAL_SkillGetProficiency(skillId);
+            BOOL fAdvTier = (def->tier == kSkillTierAdvSingle || def->tier == kSkillTierAdvAll);
+            LPCWSTR szFmt;
+            if (def->school == kSchoolFiveElem)
+            {
+               szFmt = fAdvTier
+                  ? ((wCurProf >= def->wMasterProf) ? L"五行高阶:%u/%u (已满)" : L"五行高阶:%u/%u")
+                  : ((wCurProf >= def->wMasterProf) ? L"五行初阶:%u/%u (已满)" : L"五行初阶:%u/%u");
+            }
+            else
+            {
+               szFmt = fAdvTier
+                  ? ((wCurProf >= def->wMasterProf) ? L"高阶共享:%u/%u (已满)" : L"高阶共享:%u/%u")
+                  : ((wCurProf >= def->wMasterProf) ? L"初阶共享:%u/%u (已满)" : L"初阶共享:%u/%u");
+            }
+            PAL_swprintf(szProg, sizeof(szProg) / sizeof(WCHAR), szFmt,
+               (unsigned)wCurProf, (unsigned)def->wMasterProf);
+            PAL_DrawText(szProg, PAL_XY(100, 19), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+            fHasSecondLine = TRUE;
+         }
+
+         if (def->szDesc != NULL)
+         {
+            const WCHAR *star = wcschr(def->szDesc, L'*');
+            WCHAR szLine1[64], szLine2[64];
+            if (star != NULL)
+            {
+               PAL_MagicCopyClippedByWidth(def->szDesc, szLine1, sizeof(szLine1) / sizeof(WCHAR), 216);
+               PAL_DrawText(szLine1, PAL_XY(100, 3), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+               if (!fHasSecondLine)
+               {
+                  PAL_MagicCopyClippedByWidth(star + 1, szLine2, sizeof(szLine2) / sizeof(WCHAR), 216);
+                  if (szLine2[0] != L'\0')
+                  {
+                     PAL_DrawText(szLine2, PAL_XY(100, 19), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+                  }
+               }
+            }
+            else if (!fHasSecondLine && PAL_MagicCalcTextWidthPx(def->szDesc) > 216)
+            {
+               size_t split = 0;
+               INT w = 0;
+               while (def->szDesc[split] != L'\0')
+               {
+                  INT cw = (def->szDesc[split] < 0x100) ? 8 : 16;
+                  if (w + cw > 216) break;
+                  w += cw;
+                  split++;
+               }
+               PAL_MagicCopyClippedByWidth(def->szDesc, szLine1, sizeof(szLine1) / sizeof(WCHAR), 216);
+               PAL_MagicCopyClippedByWidth(def->szDesc + split, szLine2, sizeof(szLine2) / sizeof(WCHAR), 216);
+               PAL_DrawText(szLine1, PAL_XY(100, 3), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+               if (szLine2[0] != L'\0')
+               {
+                  PAL_DrawText(szLine2, PAL_XY(100, 19), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+               }
+            }
+            else
+            {
+               PAL_MagicCopyClippedByWidth(def->szDesc, szLine1, sizeof(szLine1) / sizeof(WCHAR), 216);
+               PAL_DrawText(szLine1, PAL_XY(100, 3), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+            }
+         }
+      }
+
+      // Draw Resource Cost box (MP / SP / Shield-HP)
+      {
+         SKILLCOSTTYPE costType = PAL_SkillGetCostType(skillId);
+         PAL_CreateSingleLineBox(PAL_XY(0, 0), 5, FALSE);
+         PAL_RLEBlitToSurface(PAL_SpriteGetFrame(gpSpriteUI, SPRITENUM_SLASH),
+            gpScreen, PAL_XY(45, 14));
+         if (costType == kSkillCostSP)
+         {
+            PAL_DrawNumber(rgMagicItem[g_iCurrentItem].wMP, 3, PAL_XY(20, 14),
+               kNumColorYellow, kNumAlignRight);
+            PAL_DrawNumber(PAL_SkillGetPlayerSP(g_wMagicMenuRole), 3, PAL_XY(56, 14),
+               kNumColorYellow, kNumAlignRight);
+            PAL_DrawText(L"气", PAL_XY(4, 10), 0x2C, TRUE, FALSE, FALSE);
+         }
+         else if (costType == kSkillCostShieldHP)
+         {
+            PAL_DrawNumber(rgMagicItem[g_iCurrentItem].wMP, 3, PAL_XY(20, 14),
+               kNumColorYellow, kNumAlignRight);
+            PAL_DrawNumber(g_SkillBattle.wPlayerShield[g_wMagicMenuRole], 4, PAL_XY(50, 14),
+               kNumColorYellow, kNumAlignRight);
+            PAL_DrawText(L"盾", PAL_XY(4, 10), 0x4F, TRUE, FALSE, FALSE);
+         }
+         else
+         {
+            PAL_DrawNumber(rgMagicItem[g_iCurrentItem].wMP, 4, PAL_XY(15, 14),
+               kNumColorYellow, kNumAlignRight);
+            PAL_DrawNumber(g_wPlayerMP, 4, PAL_XY(50, 14), kNumColorCyan, kNumAlignRight);
+         }
+      }
+   }
+   else if (!gConfig.fIsWIN95)
    {
       if (gpGlobals->lpObjectDesc == NULL)
       {
@@ -246,10 +436,18 @@ PAL_MagicSelectionMenuUpdate(
             {
                bColor = MENUITEM_COLOR_SELECTED;
             }
+            else if (rgMagicItem[i].fWeaponMismatch)
+            {
+               bColor = 0x17;
+            }
             else
             {
                bColor = MENUITEM_COLOR_SELECTED_INACTIVE;
             }
+         }
+         else if (rgMagicItem[i].fWeaponMismatch)
+         {
+            bColor = 0x17;
          }
          else if (!rgMagicItem[i].fEnabled)
          {
@@ -259,7 +457,7 @@ PAL_MagicSelectionMenuUpdate(
          //
          // Draw the text
          //
-         PAL_DrawText(PAL_GetWord(rgMagicItem[i].wMagic), PAL_XY(35 + k * iItemTextWidth, 54 + j * 18 + iBoxYOffset), bColor, TRUE, FALSE, FALSE);
+         PAL_DrawText(PAL_MagicMenuGetItemName(rgMagicItem[i].wMagic), PAL_XY(35 + k * iItemTextWidth, 54 + j * 18 + iBoxYOffset), bColor, TRUE, FALSE, FALSE);
 
          //
          // Draw the cursor on the current selected item
@@ -284,7 +482,7 @@ PAL_MagicSelectionMenuUpdate(
          j = 35 + j * iItemTextWidth;
          k = 54 + k * 18 + iBoxYOffset;
 
-         PAL_DrawText(PAL_GetWord(rgMagicItem[g_iCurrentItem].wMagic), PAL_XY(j, k), MENUITEM_COLOR_CONFIRMED, FALSE, TRUE, FALSE);
+         PAL_DrawText(PAL_MagicMenuGetItemName(rgMagicItem[g_iCurrentItem].wMagic), PAL_XY(j, k), MENUITEM_COLOR_CONFIRMED, FALSE, TRUE, FALSE);
 
          //
          // Draw the cursor on the current selected item
@@ -304,6 +502,17 @@ PAL_MagicSelectionMenuInit(
    BOOL         fInBattle,
    WORD         wDefaultMagic
 )
+{
+   PAL_MagicSelectionMenuInitForSchool(wPlayerRole, fInBattle, wDefaultMagic, -1);
+}
+
+VOID
+PAL_MagicSelectionMenuInitForSchool(
+   WORD         wPlayerRole,
+   BOOL         fInBattle,
+   WORD         wDefaultMagic,
+   INT          iSchoolSlot
+)
 /*++
   Purpose:
 
@@ -317,6 +526,8 @@ PAL_MagicSelectionMenuInit(
 
     [IN]  wDefaultMagic - the default magic item.
 
+    [IN]  iSchoolSlot - -1 for all schools, 0/1/2 for a specific redesigned school.
+
   Return value:
 
     None.
@@ -328,8 +539,54 @@ PAL_MagicSelectionMenuInit(
 
    g_iCurrentItem = 0;
    g_iNumMagic = 0;
+   g_wMagicMenuRole = wPlayerRole;
 
    g_wPlayerMP = gpGlobals->g.PlayerRoles.rgwMP[wPlayerRole];
+
+   if (PAL_SkillRedesignEnabled() && PAL_SkillIsRedesignedRole(wPlayerRole))
+   {
+      SKILLID rgSkillIDs[64];
+      WORD wLevel = gpGlobals->g.PlayerRoles.rgwLevel[wPlayerRole];
+      int count;
+      if (wLevel == 0) wLevel = 1;
+
+      count = PAL_SkillListForRoleSchool(wPlayerRole, iSchoolSlot, fInBattle, rgSkillIDs, 64);
+      for (i = 0; i < count; i++)
+      {
+         SKILLID id = rgSkillIDs[i];
+         const SKILLDEF *def = PAL_SkillGetDef(id);
+         BOOL fWeaponOk = PAL_SkillCheckWeaponReqForRole(wPlayerRole, def->weaponReq);
+         BOOL fProfOk = PAL_SkillCheckProfPrereqs(id);
+         WORD wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wPlayerRole];
+         WORD wCost = PAL_SkillGetResourceCost(id, wLevel, wMaxHP);
+         BOOL fCanAfford = fInBattle
+            ? PAL_SkillCanAfford(id, wPlayerRole)
+            : (PAL_SkillGetCostType(id) != kSkillCostMP || wCost <= g_wPlayerMP);
+
+         rgMagicItem[g_iNumMagic].wMagic = PAL_SkillObjectIDFromID(id);
+         rgMagicItem[g_iNumMagic].wMP = wCost;
+         rgMagicItem[g_iNumMagic].fWeaponMismatch = !fWeaponOk;
+         rgMagicItem[g_iNumMagic].fProfLocked = !fProfOk;
+         rgMagicItem[g_iNumMagic].fEnabled = fCanAfford && fWeaponOk && fProfOk;
+
+         if (!fInBattle && !def->fUsableOutside)
+         {
+            rgMagicItem[g_iNumMagic].fEnabled = FALSE;
+         }
+
+         g_iNumMagic++;
+      }
+
+      for (i = 0; i < g_iNumMagic; i++)
+      {
+         if (rgMagicItem[i].wMagic == wDefaultMagic)
+         {
+            g_iCurrentItem = i;
+            break;
+         }
+      }
+      return;
+   }
 
    //
    // Put all magics of this player to the array
@@ -340,6 +597,8 @@ PAL_MagicSelectionMenuInit(
       if (w != 0)
       {
          rgMagicItem[g_iNumMagic].wMagic = w;
+         rgMagicItem[g_iNumMagic].fWeaponMismatch = FALSE;
+         rgMagicItem[g_iNumMagic].fProfLocked = FALSE;
 
          w = gpGlobals->g.rgObject[w].magic.wMagicNumber;
          rgMagicItem[g_iNumMagic].wMP = gpGlobals->g.lprgMagic[w].wCostMP;
@@ -447,7 +706,7 @@ PAL_MagicSelectionMenu(
    {
       PAL_MakeScene();
 
-      w = 45;
+      w = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 4 : 45;
 
       for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
       {

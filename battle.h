@@ -236,6 +236,11 @@ PAL_LoadBattleSprites(
 );
 
 VOID
+PAL_BattleReloadPlayerSprite(
+   WORD           wPlayerIndex
+);
+
+VOID
 PAL_BattleDrawBackground(
    VOID
 );

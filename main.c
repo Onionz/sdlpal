@@ -165,6 +165,7 @@ PAL_Shutdown(
    PAL_AVIShutdown();
    PAL_FreeFont();
    PAL_FreeResources();
+   PAL_FreeMinimap();
    PAL_FreeUI();
    PAL_FreeText();
    PAL_ShutdownInput();
@@ -524,6 +525,77 @@ main(
 
    PAL_LoadConfig(TRUE);
 
+#if !defined(UNIT_TEST)
+   if (argc > 1 && strcmp(argv[1], "--make-test-save") == 0)
+   {
+      WORD wScene = 0;
+      INT tx = 0, ty = 0;
+      if (PAL_InitGlobals() != 0)
+      {
+         TerminateOnError("Could not initialize game data (ensure DATA.MKF / SSS.MKF are in GamePath).\n");
+      }
+      if (PAL_InitText() != 0)
+      {
+         TerminateOnError("Could not initialize text data (ensure WORD.DAT / M.MSG are in GamePath).\n");
+      }
+      if (PAL_SkillRedesignGenerateTestSaves(&wScene, &tx, &ty))
+      {
+         char szMsg[512];
+         snprintf(szMsg, sizeof(szMsg),
+            "Generated Lv99 4-Hero Skill & Story Redesign test saves!\n\n"
+            "Slot 4: Test Dummy Room (0-Atk 30000-HP 0-Res full-heal dummies + Prof 0/50 toggle)\n"
+            "Slot 5: New Characters Test Room (Scene #%u, Tile %d, %d; 5 Hall Masters + Xuanzhujing + White Miao Guard)\n\n"
+            "Start sdlpal.exe and load Slot 4 (Dummy Room) or Slot 5 (New Roles Room).",
+            (unsigned)wScene, tx, ty);
+         printf("%s\n", szMsg);
+#ifdef _WIN32
+         if (!(argc > 2 && strcmp(argv[2], "--quiet") == 0))
+         {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "SDLPal Skill Redesign", szMsg, NULL);
+         }
+#endif
+      }
+      PAL_FreeText();
+      PAL_FreeGlobals();
+      SDL_Quit();
+      return 0;
+   }
+   if (argc > 1 && strcmp(argv[1], "--make-story-saves") == 0)
+   {
+      WORD wScene = 0;
+      INT tx = 0, ty = 0;
+      if (PAL_InitGlobals() != 0)
+      {
+         TerminateOnError("Could not initialize game data (ensure DATA.MKF / SSS.MKF are in GamePath).\n");
+      }
+      if (PAL_InitText() != 0)
+      {
+         TerminateOnError("Could not initialize text data (ensure WORD.DAT / M.MSG are in GamePath).\n");
+      }
+      if (PAL_StoryRedesignGenerateTestSaves(&wScene, &tx, &ty))
+      {
+         char szMsg[512];
+         snprintf(szMsg, sizeof(szMsg),
+            "Generated Lv99 Max-Stats 4-Hero Trial Cave Story Redesign save!\n\n"
+            "Scene: #%u (Trial Cave Front Valley, Tile %d, %d)\n"
+            "Slot 3: Xiaoyao + Linger + Yueru + A'nu (All Lv99, 999 Stats, Dual Weapons)\n\n"
+            "Start sdlpal.exe and load Slot 3 to playtest the 5-Hall Trial Cave & HE line.",
+            (unsigned)wScene, tx, ty);
+         printf("%s\n", szMsg);
+#ifdef _WIN32
+         if (!(argc > 2 && strcmp(argv[2], "--quiet") == 0))
+         {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "SDLPal Story Redesign", szMsg, NULL);
+         }
+#endif
+      }
+      PAL_FreeText();
+      PAL_FreeGlobals();
+      SDL_Quit();
+      return 0;
+   }
+#endif
+
    //
    // Platform-specific initialization
    //
@@ -555,14 +627,30 @@ main(
 
 #if !defined(UNIT_TEST)
    //
-   // Show the trademark screen and splash screen
+   // Show the trademark screen and splash screen unless skipped by config
    //
-   PAL_TrademarkScreen();
-   PAL_SplashScreen();
+   if (!gConfig.fSkipIntro)
+   {
+      PAL_TrademarkScreen();
+      PAL_SplashScreen();
+   }
+   else
+   {
+      PAL_LARGE SDL_Color rgBlackPalette[256];
+      int i;
+
+      memset(rgBlackPalette, 0, sizeof(rgBlackPalette));
+      for (i = 0; i < 256; i++)
+      {
+         rgBlackPalette[i].a = 255;
+      }
+      VIDEO_SetPalette(rgBlackPalette);
+   }
 
    //
    // Run the main game routine
    //
+   PAL_MinimapResetFromConfig();
    PAL_GameMain();
 
    //

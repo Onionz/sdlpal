@@ -525,8 +525,8 @@ typedef struct tagGLOBALVARS
    PAL_POS          partyoffset;
    WORD             wLayer;
    WORD             wMaxPartyMemberIndex;// max index of members in party (0 to MAX_PLAYERS_IN_PARTY - 1)
-   PARTY            rgParty[MAX_PLAYABLE_PLAYER_ROLES]; // player party
-   TRAIL            rgTrail[MAX_PLAYABLE_PLAYER_ROLES]; // player trail
+   PARTY            rgParty[MAX_PARTY_AND_FOLLOWERS]; // player party + followers
+   TRAIL            rgTrail[MAX_PARTY_AND_FOLLOWERS]; // player trail
    WORD             wPartyDirection;     // direction of the party
    WORD             wNumScene;           // current scene number
    WORD             wNumPalette;         // current palette number

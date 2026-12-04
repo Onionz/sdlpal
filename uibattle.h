@@ -24,6 +24,7 @@
 
 #include "common.h"
 #include "ui.h"
+#include "skillredesign.h"
 
 typedef enum tagBATTLEUISTATE
 {
@@ -43,6 +44,7 @@ typedef enum tagBATTLEMENUSTATE
    kBattleMenuThrowItemSelect,
    kBattleMenuMisc,
    kBattleMenuMiscItemSubMenu,
+   kBattleMenuWeaponSwitch,
 } BATTLEMENUSTATE;
 
 typedef enum tagBATTLEUIACTION
@@ -102,6 +104,7 @@ typedef struct tagBATTLEUI
    WORD             wSelectedAction;      // current selected action
    INT              iSelectedIndex;       // current selected index of player or enemy
    INT              iPrevEnemyTarget;     // previous enemy target
+   INT              iInspectEnemyIndex;   // inspected enemy index for top intel bar (-1 = auto)
 
    WORD             wActionType;          // type of action to be performed
    WORD             wObjectID;            // object ID of the item or magic to use
@@ -143,6 +146,51 @@ PAL_BattleUIShowNum(
    WORD           wNum,
    PAL_POS        pos,
    NUMCOLOR       color
+);
+
+typedef struct tagBATTLEENEMYRESENTRY
+{
+   LPCWSTR          szName;
+   CHAR             szMult[8];
+   BOOL             fImmune;
+} BATTLEENEMYRESENTRY;
+
+typedef struct tagBATTLEENEMYRESLIST
+{
+   BATTLEENEMYRESENTRY weak[8];
+   INT                 iWeakCount;
+   BATTLEENEMYRESENTRY resist[8];
+   INT                 iResistCount;
+} BATTLEENEMYRESLIST;
+
+typedef struct tagBATTLEENEMYSTEALINFO
+{
+   BOOL             fHasSteal;
+   BOOL             fIsCash;
+   WORD             wCount;
+   LPCWSTR          szLabel;
+} BATTLEENEMYSTEALINFO;
+
+VOID
+PAL_BattleFormatEnemyResistances(
+   const WORD            rgwElemRes[NUM_MAGIC_ELEMENTAL],
+   WORD                  wPoisonRes,
+   WORD                  wPhysRes,
+   HOLYRESISTTAG         holyTag,
+   BATTLEENEMYRESLIST   *pOut
+);
+
+VOID
+PAL_BattleFormatEnemyStealInfo(
+   WORD                  wStealItem,
+   WORD                  nStealItem,
+   LPCWSTR               szItemName,
+   BATTLEENEMYSTEALINFO *pOut
+);
+
+VOID
+PAL_BattleUIResetEnemyTrackers(
+   VOID
 );
 
 PAL_C_LINKAGE_END

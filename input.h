@@ -58,6 +58,9 @@ enum PALKEY
    kKeyForce       = (1 << 15),
    kKeyHome        = (1 << 16),
    kKeyEnd         = (1 << 17),
+   kKeyInspect     = (1 << 18),
+   kKeyMinimap     = (1 << 19),
+   kKeyBattleHud   = (1 << 20),
 };
 
 PAL_C_LINKAGE_BEGIN
@@ -94,6 +97,16 @@ PAL_RegisterInputFilter(
    void (*init_filter)(),
    int (*event_filter)(const SDL_Event *, volatile PALINPUTSTATE *),
    void (*shutdown_filter)()
+);
+
+BOOL
+PAL_IsFastForwarding(
+   VOID
+);
+
+VOID
+PAL_SetFastForwardOverride(
+   INT                    iOverride
 );
 
 extern volatile PALINPUTSTATE g_InputState;

@@ -106,6 +106,8 @@ extern void SDL_PauseAudio(bool);
 #define SDLK_s SDLK_S
 #undef SDLK_p
 #define SDLK_p SDLK_P
+#undef SDLK_m
+#define SDLK_m SDLK_M
 #undef SDLK_z
 #define SDLK_z SDLK_Z
 #undef SDLK_x

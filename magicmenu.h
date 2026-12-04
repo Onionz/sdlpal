@@ -38,6 +38,14 @@ PAL_MagicSelectionMenuInit(
    WORD         wDefaultMagic
 );
 
+VOID
+PAL_MagicSelectionMenuInitForSchool(
+   WORD         wPlayerRole,
+   BOOL         fInBattle,
+   WORD         wDefaultMagic,
+   INT          iSchoolSlot
+);
+
 WORD
 PAL_MagicSelectionMenu(
    WORD         wPlayerRole,

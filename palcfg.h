@@ -49,6 +49,10 @@ typedef enum tagPALCFG_ITEM
     PALCFG_ENABLEGLSL,
     PALCFG_ENABLEHDR,
     PALCFG_ENABLEGPU,
+    PALCFG_ENABLESKILLREDESIGN,
+    PALCFG_ENABLESTORYREDESIGN,
+    PALCFG_SKIPINTRO,
+    PALCFG_ENABLEMINIMAP,
 	/* Booleans */
 	PALCFG_BOOLEAN_MAX,
 
@@ -227,6 +231,10 @@ typedef struct tagCONFIGURATION
 	BOOL             fEnableGLSL;
     BOOL             fEnableHDR;
     BOOL             fEnableGPU;
+    BOOL             fEnableSkillRedesign;
+    BOOL             fEnableStoryRedesign;
+    BOOL             fSkipIntro;
+    BOOL             fEnableMinimap;
 #if USE_RIX_EXTRA_INIT
 	uint32_t        *pExtraFMRegs;
 	uint8_t         *pExtraFMVals;

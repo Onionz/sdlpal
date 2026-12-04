@@ -438,6 +438,10 @@ OGG_Play(
 	player->fp = UTIL_OpenFile(PAL_va(0, "ogg%s%.2d.ogg", PAL_NATIVE_PATH_SEPARATOR, iNum));
 	if (player->fp == NULL)
 	{
+		player->fp = UTIL_OpenFile(PAL_va(0, "ogg%s100%.2d.ogg", PAL_NATIVE_PATH_SEPARATOR, iNum));
+	}
+	if (player->fp == NULL)
+	{
 		return FALSE;
 	}
 

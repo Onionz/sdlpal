@@ -207,7 +207,7 @@ PAL_SceneDrawSprites(
    //
    // Players
    //
-   for (i = 0; i <= (short)gpGlobals->wMaxPartyMemberIndex + gpGlobals->nFollower; i++)
+   for (i = 0; i <= (short)gpGlobals->wMaxPartyMemberIndex + gpGlobals->nFollower && i < MAX_PARTY_AND_FOLLOWERS; i++)
    {
       LPCBITMAPRLE lpBitmap =
          PAL_SpriteGetFrame(PAL_GetPlayerSprite((BYTE)i), gpGlobals->rgParty[i].wFrame);
@@ -504,6 +504,11 @@ PAL_MakeScene(
 #endif
 
    //
+   // Step 4: Draw the top-right minimap overlay.
+   //
+   PAL_DrawMinimap();
+
+   //
    // Check if we need to fade in.
    //
    if (gpGlobals->fNeedToFadeIn)
@@ -698,7 +703,12 @@ PAL_UpdatePartyGestures(
          gpGlobals->rgParty[i].x = gpGlobals->rgTrail[1].x - PAL_X(gpGlobals->viewport);
          gpGlobals->rgParty[i].y = gpGlobals->rgTrail[1].y - PAL_Y(gpGlobals->viewport);
 
-         if (i == 2)
+         if (i == 3)
+         {
+            gpGlobals->rgParty[i].x = gpGlobals->rgTrail[3].x - PAL_X(gpGlobals->viewport);
+            gpGlobals->rgParty[i].y = gpGlobals->rgTrail[3].y - PAL_Y(gpGlobals->viewport);
+         }
+         else if (i == 2)
          {
             gpGlobals->rgParty[i].x +=
                (gpGlobals->rgTrail[1].wDirection == kDirEast || gpGlobals->rgTrail[1].wDirection == kDirWest) ? -16 : 16;
@@ -718,34 +728,52 @@ PAL_UpdatePartyGestures(
          if (PAL_CheckObstacleWithRange(PAL_XY(gpGlobals->rgParty[i].x + PAL_X(gpGlobals->viewport),
             gpGlobals->rgParty[i].y + PAL_Y(gpGlobals->viewport)), TRUE, 0, TRUE))
          {
-            gpGlobals->rgParty[i].x = gpGlobals->rgTrail[1].x - PAL_X(gpGlobals->viewport);
-            gpGlobals->rgParty[i].y = gpGlobals->rgTrail[1].y - PAL_Y(gpGlobals->viewport);
+            if (i == 3)
+            {
+               gpGlobals->rgParty[i].x = gpGlobals->rgTrail[2].x - PAL_X(gpGlobals->viewport);
+               gpGlobals->rgParty[i].y = gpGlobals->rgTrail[2].y - PAL_Y(gpGlobals->viewport);
+            }
+            else
+            {
+               gpGlobals->rgParty[i].x = gpGlobals->rgTrail[1].x - PAL_X(gpGlobals->viewport);
+               gpGlobals->rgParty[i].y = gpGlobals->rgTrail[1].y - PAL_Y(gpGlobals->viewport);
+            }
          }
 
          //
          // Update gesture for this party member
          //
-         if (gpGlobals->g.PlayerRoles.rgwWalkFrames[gpGlobals->rgParty[i].wPlayerRole] == 4)
          {
-            gpGlobals->rgParty[i].wFrame = gpGlobals->rgTrail[2].wDirection * 4 + s_iThisStepFrame;
-         }
-         else
-         {
-            gpGlobals->rgParty[i].wFrame = gpGlobals->rgTrail[2].wDirection * 3 + iStepFrameLeader;
+            int iTrailDir = (i >= 3) ? 3 : 2;
+            if (gpGlobals->g.PlayerRoles.rgwWalkFrames[gpGlobals->rgParty[i].wPlayerRole] == 4)
+            {
+               gpGlobals->rgParty[i].wFrame = gpGlobals->rgTrail[iTrailDir].wDirection * 4 + s_iThisStepFrame;
+            }
+            else
+            {
+               gpGlobals->rgParty[i].wFrame = gpGlobals->rgTrail[iTrailDir].wDirection * 3 + iStepFrameLeader;
+            }
          }
       }
 
-      for (i = 1; i <= gpGlobals->nFollower; i++)
       {
-         //
-         // Update the position and gesture for the follower
-         //
-         gpGlobals->rgParty[gpGlobals->wMaxPartyMemberIndex + i].x =
-            gpGlobals->rgTrail[2+i].x - PAL_X(gpGlobals->viewport);
-         gpGlobals->rgParty[gpGlobals->wMaxPartyMemberIndex + i].y =
-            gpGlobals->rgTrail[2+i].y - PAL_Y(gpGlobals->viewport);
-         gpGlobals->rgParty[gpGlobals->wMaxPartyMemberIndex + i].wFrame =
-            gpGlobals->rgTrail[2+i].wDirection * 3 + iStepFrameFollower;
+         int iBaseTrail = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 3 : 2;
+         for (i = 1; i <= gpGlobals->nFollower; i++)
+         {
+            int iPartyIdx = (int)gpGlobals->wMaxPartyMemberIndex + i;
+            int iTrailIdx = iBaseTrail + i;
+            if (iPartyIdx >= MAX_PARTY_AND_FOLLOWERS) break;
+            if (iTrailIdx >= MAX_PARTY_AND_FOLLOWERS) iTrailIdx = MAX_PARTY_AND_FOLLOWERS - 1;
+            //
+            // Update the position and gesture for the follower
+            //
+            gpGlobals->rgParty[iPartyIdx].x =
+               gpGlobals->rgTrail[iTrailIdx].x - PAL_X(gpGlobals->viewport);
+            gpGlobals->rgParty[iPartyIdx].y =
+               gpGlobals->rgTrail[iTrailIdx].y - PAL_Y(gpGlobals->viewport);
+            gpGlobals->rgParty[iPartyIdx].wFrame =
+               gpGlobals->rgTrail[iTrailIdx].wDirection * 3 + iStepFrameFollower;
+         }
       }
    }
    else
@@ -762,18 +790,26 @@ PAL_UpdatePartyGestures(
 
       for (i = 1; i <= (short)gpGlobals->wMaxPartyMemberIndex; i++)
       {
+         int iTrailDir = (i >= 3) ? 3 : 2;
          int f = gpGlobals->g.PlayerRoles.rgwWalkFrames[gpGlobals->rgParty[i].wPlayerRole];
          if (f == 0)
          {
             f = 3;
          }
-         gpGlobals->rgParty[i].wFrame = gpGlobals->rgTrail[2].wDirection * f;
+         gpGlobals->rgParty[i].wFrame = gpGlobals->rgTrail[iTrailDir].wDirection * f;
       }
 
-      for (i = 1; i <= gpGlobals->nFollower; i++)
       {
-         gpGlobals->rgParty[gpGlobals->wMaxPartyMemberIndex + i].wFrame =
-            gpGlobals->rgTrail[2+i].wDirection * 3;
+         int iBaseTrail = (gpGlobals->wMaxPartyMemberIndex >= 3) ? 3 : 2;
+         for (i = 1; i <= gpGlobals->nFollower; i++)
+         {
+            int iPartyIdx = (int)gpGlobals->wMaxPartyMemberIndex + i;
+            int iTrailIdx = iBaseTrail + i;
+            if (iPartyIdx >= MAX_PARTY_AND_FOLLOWERS) break;
+            if (iTrailIdx >= MAX_PARTY_AND_FOLLOWERS) iTrailIdx = MAX_PARTY_AND_FOLLOWERS - 1;
+            gpGlobals->rgParty[iPartyIdx].wFrame =
+               gpGlobals->rgTrail[iTrailIdx].wDirection * 3;
+         }
       }
 
       s_iThisStepFrame &= 2;
@@ -826,7 +862,7 @@ PAL_UpdateParty(
          //
          // Player will actually be moved. Store trail.
          //
-         for (i = 3; i >= 0; i--)
+         for (i = MAX_PARTY_AND_FOLLOWERS - 2; i >= 0; i--)
          {
             gpGlobals->rgTrail[i + 1] = gpGlobals->rgTrail[i];
          }

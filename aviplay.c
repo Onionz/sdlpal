@@ -682,6 +682,13 @@ PAL_PlayAVI(
 
     while (!fEndPlay)
     {
+		PAL_ProcessEvent();
+		if (PAL_IsFastForwarding())
+		{
+			fEndPlay = TRUE;
+			break;
+		}
+
 		RIFFChunk *chunk = PAL_ReadDataChunk(fp, avi->lVideoEndPos, buf, len, avi->cvt.len_mult);
 
 		if (chunk == NULL) break;
@@ -701,11 +708,11 @@ PAL_PlayAVI(
             dwCurrentTime = SDL_GetTicks();
 
             // Check input states here
-            UTIL_Delay(dwCurrentTime >= dwNextFrameTime ? 0 : dwNextFrameTime - dwCurrentTime);
+            PAL_CutsceneDelay(dwCurrentTime >= dwNextFrameTime ? 0 : dwNextFrameTime - dwCurrentTime);
 
             VIDEO_DrawSurfaceToScreen(avi->surface);
 
-            if (g_InputState.dwKeyPress & (kKeyMenu | kKeySearch))
+            if (PAL_IsFastForwarding() || (g_InputState.dwKeyPress & (kKeyMenu | kKeySearch)))
             {
                 fEndPlay = TRUE;
             }
@@ -741,7 +748,7 @@ PAL_PlayAVI(
         //
         // Simulate a short delay (like the original game)
         //
-        UTIL_Delay(500);
+        PAL_CutsceneDelay(500);
     }
 
     VIDEO_ChangeDepth(0);

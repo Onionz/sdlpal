@@ -55,6 +55,10 @@ static const ConfigItem gConfigItems[PALCFG_ALL_MAX] = {
 	{ PALCFG_ENABLEGLSL,        PALCFG_BOOLEAN,  "EnableGLSL",        10, MAKE_BOOLEAN(FALSE,                         FALSE,                 TRUE) },
     { PALCFG_ENABLEHDR,         PALCFG_BOOLEAN,  "EnableHDR",          9, MAKE_BOOLEAN(FALSE,                         FALSE,                 TRUE) },
     { PALCFG_ENABLEGPU,         PALCFG_BOOLEAN,  "EnableGPU",          9, MAKE_BOOLEAN(FALSE,                         FALSE,                 TRUE) },
+    { PALCFG_ENABLESKILLREDESIGN, PALCFG_BOOLEAN, "EnableSkillRedesign", 19, MAKE_BOOLEAN(FALSE,                     FALSE,                 TRUE) },
+    { PALCFG_ENABLESTORYREDESIGN, PALCFG_BOOLEAN, "EnableStoryRedesign", 19, MAKE_BOOLEAN(FALSE,                     FALSE,                 TRUE) },
+    { PALCFG_SKIPINTRO,         PALCFG_BOOLEAN,  "SkipIntro",          9, MAKE_BOOLEAN(FALSE,                          FALSE,                 TRUE) },
+    { PALCFG_ENABLEMINIMAP,     PALCFG_BOOLEAN,  "EnableMinimap",     13, MAKE_BOOLEAN(FALSE,                          FALSE,                 TRUE) },
 
 	{ PALCFG_SURROUNDOPLOFFSET, PALCFG_INTEGER,  "SurroundOPLOffset", 17, MAKE_INTEGER(384,                           INT32_MIN,             INT32_MAX) },
 	{ PALCFG_LOGLEVEL,          PALCFG_INTEGER,  "LogLevel",           8, MAKE_INTEGER(PAL_DEFAULT_LOGLEVEL,          LOGLEVEL_MIN,          LOGLEVEL_MAX) },
@@ -587,6 +591,10 @@ PAL_LoadConfig(
 	gConfig.fEnableGLSL = values[PALCFG_ENABLEGLSL].bValue;
     gConfig.fEnableHDR = values[PALCFG_ENABLEHDR].bValue;
     gConfig.fEnableGPU = values[PALCFG_ENABLEGPU].bValue;
+    gConfig.fEnableSkillRedesign = values[PALCFG_ENABLESKILLREDESIGN].bValue;
+    gConfig.fEnableStoryRedesign = values[PALCFG_ENABLESTORYREDESIGN].bValue;
+    gConfig.fSkipIntro = values[PALCFG_SKIPINTRO].bValue;
+    gConfig.fEnableMinimap = values[PALCFG_ENABLEMINIMAP].bValue;
 	gConfig.iAudioChannels = values[PALCFG_STEREO].bValue ? 2 : 1;
 
 	gConfig.iSurroundOPLOffset = values[PALCFG_SURROUNDOPLOFFSET].iValue;
@@ -652,6 +660,10 @@ PAL_SaveConfig(
 		sprintf(buf, "%s=%d\n", PAL_ConfigName(PALCFG_ENABLEGLSL), gConfig.fEnableGLSL); fputs(buf, fp);
         sprintf(buf, "%s=%d\n", PAL_ConfigName(PALCFG_ENABLEHDR), gConfig.fEnableHDR); fputs(buf, fp);
         sprintf(buf, "%s=%d\n", PAL_ConfigName(PALCFG_ENABLEGPU), gConfig.fEnableGPU); fputs(buf, fp);
+        sprintf(buf, "%s=%d\n", PAL_ConfigName(PALCFG_ENABLESKILLREDESIGN), gConfig.fEnableSkillRedesign); fputs(buf, fp);
+        sprintf(buf, "%s=%d\n", PAL_ConfigName(PALCFG_ENABLESTORYREDESIGN), gConfig.fEnableStoryRedesign); fputs(buf, fp);
+        sprintf(buf, "%s=%d\n", PAL_ConfigName(PALCFG_SKIPINTRO), gConfig.fSkipIntro); fputs(buf, fp);
+        sprintf(buf, "%s=%d\n", PAL_ConfigName(PALCFG_ENABLEMINIMAP), gConfig.fEnableMinimap); fputs(buf, fp);
 
 		sprintf(buf, "%s=%d\n", PAL_ConfigName(PALCFG_SURROUNDOPLOFFSET), gConfig.iSurroundOPLOffset); fputs(buf, fp);
 		sprintf(buf, "%s=%d\n", PAL_ConfigName(PALCFG_LOGLEVEL), gConfig.iLogLevel); fputs(buf, fp);
@@ -717,6 +729,10 @@ PAL_GetConfigItem(
 		case PALCFG_ENABLEGLSL:        value.bValue = gConfig.fEnableGLSL; break;
 		case PALCFG_ENABLEHDR:        value.bValue = gConfig.fEnableHDR; break;
 		case PALCFG_ENABLEGPU:        value.bValue = gConfig.fEnableGPU; break;
+		case PALCFG_ENABLESKILLREDESIGN: value.bValue = gConfig.fEnableSkillRedesign; break;
+		case PALCFG_ENABLESTORYREDESIGN: value.bValue = gConfig.fEnableStoryRedesign; break;
+		case PALCFG_SKIPINTRO:         value.bValue = gConfig.fSkipIntro; break;
+		case PALCFG_ENABLEMINIMAP:     value.bValue = gConfig.fEnableMinimap; break;
 		case PALCFG_SURROUNDOPLOFFSET: value.iValue = gConfig.iSurroundOPLOffset; break;
 		case PALCFG_LOGLEVEL:          value.iValue = gConfig.iLogLevel; break;
 		case PALCFG_AUDIODEVICE:       value.iValue = gConfig.iAudioDevice; break;
@@ -773,6 +789,10 @@ PAL_SetConfigItem(
 	case PALCFG_ENABLEGLSL:        gConfig.fEnableGLSL = value.bValue; break;
 	case PALCFG_ENABLEHDR:         gConfig.fEnableHDR = value.bValue; break;
 	case PALCFG_ENABLEGPU:         gConfig.fEnableGPU = value.bValue; break;
+	case PALCFG_ENABLESKILLREDESIGN: gConfig.fEnableSkillRedesign = value.bValue; break;
+	case PALCFG_ENABLESTORYREDESIGN: gConfig.fEnableStoryRedesign = value.bValue; break;
+	case PALCFG_SKIPINTRO:         gConfig.fSkipIntro = value.bValue; break;
+	case PALCFG_ENABLEMINIMAP:     gConfig.fEnableMinimap = value.bValue; break;
 	case PALCFG_SURROUNDOPLOFFSET: gConfig.iSurroundOPLOffset = value.iValue; break;
 	case PALCFG_LOGLEVEL:          gConfig.iLogLevel = value.iValue; break;
 	case PALCFG_AUDIODEVICE:       gConfig.iAudioDevice = value.iValue; break;

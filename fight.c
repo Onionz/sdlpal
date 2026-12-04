@@ -20,10 +20,11 @@
 //
 
 #include "main.h"
+#include "skillvfx.h"
 #include <math.h>
 
 //#define INVINCIBLE 1
-extern WORD g_rgPlayerPos[3][3][2];
+extern WORD g_rgPlayerPos[MAX_PLAYERS_IN_PARTY][MAX_PLAYERS_IN_PARTY][2];
 
 BOOL
 PAL_IsPlayerDying(
@@ -328,6 +329,11 @@ PAL_GetEnemyDexterity(
       s /= 3;
    }
 #endif
+
+   if (PAL_SkillRedesignEnabled())
+   {
+      s = PAL_SkillApplyEnemySlowToDex(wEnemyIndex, s);
+   }
 
    return s;
 }
@@ -747,9 +753,33 @@ PAL_BattlePostActionCheck(
 
       if ((SHORT)(g_Battle.rgEnemy[i].e.wHealth) <= 0)
       {
+         if (PAL_SkillRedesignEnabled() && g_SkillBattle.fDummyBattle)
+         {
+            // Test dummy never dies: immediately restore full HP if dropped to <= 0
+            g_Battle.rgEnemy[i].e.wHealth = 30000;
+            fEnemyRemaining = TRUE;
+            continue;
+         }
+
          //
          // This enemy is KO'ed
          //
+         if (PAL_SkillRedesignEnabled())
+         {
+            WORD wMaxHP = PAL_ItemGetBattleSlotMaxHP(i, g_Battle.rgEnemy[i].wObjectID);
+            BOOL fEnemyBoss = PAL_BattleEnemyIsBoss(i);
+            PAL_SkillOnEnemyKilled(
+               g_Battle.rgEnemy[i].wObjectID,
+               g_Battle.rgEnemy[i].e.wCollectValue,
+               fEnemyBoss);
+            PAL_ItemRecordKilledEnemy(
+               g_Battle.rgEnemy[i].wObjectID,
+               g_Battle.rgEnemy[i].e.wLevel,
+               wMaxHP,
+               (g_Battle.rgEnemy[i].wScriptOnBattleEnd != 0),
+               fEnemyBoss);
+         }
+
          g_Battle.iExpGained += g_Battle.rgEnemy[i].e.wExp;
          g_Battle.iCashGained += g_Battle.rgEnemy[i].e.wCash;
 
@@ -1537,9 +1567,20 @@ PAL_BattleStartFrame(
                      break;
 
                   case kBattleActionMagic:
-                     if ((gpGlobals->g.rgObject[g_Battle.rgPlayer[i].action.wActionID].magic.wFlags & kMagicFlagUsableToEnemy) == 0)
                      {
-                        wDexterity *= 3;
+                        WORD wActID = g_Battle.rgPlayer[i].action.wActionID;
+                        if (PAL_SkillRedesignEnabled() && PAL_SkillIsExtObjectID(wActID))
+                        {
+                           const SKILLDEF *def = PAL_SkillGetDef(PAL_SkillIDFromObjectID(wActID));
+                           if (def != NULL && !def->fToEnemy)
+                           {
+                              wDexterity *= 3;
+                           }
+                        }
+                        else if ((gpGlobals->g.rgObject[wActID].magic.wFlags & kMagicFlagUsableToEnemy) == 0)
+                        {
+                           wDexterity *= 3;
+                        }
                      }
                      break;
 
@@ -1636,6 +1677,42 @@ PAL_BattleStartFrame(
                   gpGlobals->rgPlayerStatus[wPlayerRole][j]--;
                }
             }
+
+            if (PAL_SkillRedesignEnabled())
+            {
+               INT iRegenHeal = 0;
+               BOOL fRegenCrit = FALSE;
+               PAL_ItemTickPlayerTurnEnd(wPlayerRole);
+               PAL_SkillTickPlayerTurnEnd(wPlayerRole, &iRegenHeal, &fRegenCrit);
+               if (iRegenHeal > 0 && gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] > 0)
+               {
+                  WORD wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wPlayerRole];
+                  INT iScaled = PAL_EquipScaleHealReceived(wPlayerRole, iRegenHeal);
+                  DWORD dwNewHP = (DWORD)gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] + (DWORD)iScaled;
+                  gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] = (WORD)((dwNewHP > wMaxHP) ? wMaxHP : dwNewHP);
+               }
+               if (gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] > 0)
+               {
+                  INT iGourdHP = 0, iGourdMP = 0, iGourdSP = 0;
+                  WORD wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wPlayerRole];
+                  WORD wMaxMP = gpGlobals->g.PlayerRoles.rgwMaxMP[wPlayerRole];
+                  PAL_EquipCalcGourdTurnRegen(wPlayerRole, wMaxHP, wMaxMP, &iGourdHP, &iGourdMP, &iGourdSP);
+                  if (iGourdHP > 0)
+                  {
+                     DWORD dwNewHP = (DWORD)gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] + (DWORD)iGourdHP;
+                     gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] = (WORD)((dwNewHP > wMaxHP) ? wMaxHP : dwNewHP);
+                  }
+                  if (iGourdMP > 0)
+                  {
+                     DWORD dwNewMP = (DWORD)gpGlobals->g.PlayerRoles.rgwMP[wPlayerRole] + (DWORD)iGourdMP;
+                     gpGlobals->g.PlayerRoles.rgwMP[wPlayerRole] = (WORD)((dwNewMP > wMaxMP) ? wMaxMP : dwNewMP);
+                  }
+                  if (iGourdSP > 0)
+                  {
+                     PAL_SkillAddPlayerSP(wPlayerRole, iGourdSP);
+                  }
+               }
+            }
          }
 
          for (i = 0; i <= g_Battle.wMaxEnemyIndex; i++)
@@ -1646,6 +1723,17 @@ PAL_BattleStartFrame(
                {
                   g_Battle.rgEnemy[i].rgPoisons[j].wPoisonScript =
                      PAL_RunTriggerScript(g_Battle.rgEnemy[i].rgPoisons[j].wPoisonScript, (WORD)i);
+               }
+            }
+
+            if (PAL_SkillRedesignEnabled() && g_Battle.rgEnemy[i].wObjectID != 0 &&
+                (SHORT)g_Battle.rgEnemy[i].e.wHealth > 0)
+            {
+               INT iBleedDmg = 0;
+               PAL_SkillTickEnemyTurnEnd((WORD)i, &iBleedDmg);
+               if (iBleedDmg > 0)
+               {
+                  g_Battle.rgEnemy[i].e.wHealth -= (SHORT)iBleedDmg;
                }
             }
 
@@ -1665,6 +1753,24 @@ PAL_BattleStartFrame(
          if (PAL_BattleDisplayStatChange())
          {
             PAL_BattleDelay(8, 0, TRUE);
+         }
+
+         if (PAL_SkillRedesignEnabled() && g_SkillBattle.fDummyBattle)
+         {
+            BOOL fHealed = FALSE;
+            PAL_BattleBackupStat();
+            for (i = 0; i <= g_Battle.wMaxEnemyIndex; i++)
+            {
+               if (g_Battle.rgEnemy[i].wObjectID != 0 && g_Battle.rgEnemy[i].e.wHealth < 30000)
+               {
+                  g_Battle.rgEnemy[i].e.wHealth = 30000;
+                  fHealed = TRUE;
+               }
+            }
+            if (fHealed && PAL_BattleDisplayStatChange())
+            {
+               PAL_BattleDelay(5, 0, TRUE);
+            }
          }
 
          if (g_Battle.iHidingTime > 0)
@@ -1874,6 +1980,20 @@ PAL_BattleCommitAction(
    {
    case kBattleActionMagic:
       w = g_Battle.rgPlayer[g_Battle.UI.wCurPlayerIndex].action.wActionID;
+      if (PAL_SkillRedesignEnabled() && PAL_SkillIsExtObjectID(w))
+      {
+         WORD wRole = gpGlobals->rgParty[g_Battle.UI.wCurPlayerIndex].wPlayerRole;
+         SKILLID sid = PAL_SkillIDFromObjectID(w);
+         const SKILLDEF *def = PAL_SkillGetDef(sid);
+
+         if (def == NULL || !PAL_SkillCanAfford(sid, wRole) ||
+            !PAL_SkillCheckWeaponReqForRole(wRole, def->weaponReq))
+         {
+            g_Battle.rgPlayer[g_Battle.UI.wCurPlayerIndex].action.ActionType = kBattleActionDefend;
+            g_Battle.rgPlayer[g_Battle.UI.wCurPlayerIndex].action.wActionID = 0;
+         }
+         break;
+      }
       w = gpGlobals->g.lprgMagic[gpGlobals->g.rgObject[w].magic.wMagicNumber].wCostMP;
 
       if (gpGlobals->g.PlayerRoles.rgwMP[gpGlobals->rgParty[g_Battle.UI.wCurPlayerIndex].wPlayerRole] < w)
@@ -1935,6 +2055,41 @@ PAL_BattleCommitAction(
          // The base casting time of magic is set to the MP costed
          //
          w = g_Battle.rgPlayer[g_Battle.UI.wCurPlayerIndex].action.wActionID;
+         if (PAL_SkillRedesignEnabled() && PAL_SkillIsExtObjectID(w))
+         {
+            WORD wRole = gpGlobals->rgParty[g_Battle.UI.wCurPlayerIndex].wPlayerRole;
+            WORD wLevel = gpGlobals->g.PlayerRoles.rgwLevel[wRole];
+            SKILLID sid = PAL_SkillIDFromObjectID(w);
+            const SKILLDEF *def = PAL_SkillGetDef(sid);
+            SKILLCOSTTYPE costType = PAL_SkillGetCostType(sid);
+            if (wLevel == 0) wLevel = 1;
+            if (costType == kSkillCostSP)
+            {
+               // Physical SP skills cast faster than heavy spells
+               wCostMP = PAL_SkillGetResourceCost(sid, wLevel, gpGlobals->g.PlayerRoles.rgwMaxHP[wRole]) / 2;
+            }
+            else if (costType == kSkillCostShieldHP)
+            {
+               wCostMP = (def != NULL && def->tier == kSkillTierUltimate) ? 55 : 18;
+            }
+            else
+            {
+               wCostMP = PAL_SkillGetCostMP(sid, wLevel);
+            }
+            if (def != NULL)
+            {
+               if (def->tier == kSkillTierHeal || def->tier == kSkillTierBuff)
+               {
+                  wCostMP /= 3;
+               }
+               else if (def->tier == kSkillTierUltimate || def->tier == kSkillTierSpecial)
+               {
+                  if (wCostMP > 90) wCostMP = 90;
+               }
+            }
+            g_Battle.rgPlayer[g_Battle.UI.wCurPlayerIndex].action.flRemainingTime = (FLOAT)(wCostMP + 5);
+            break;
+         }
          p = &(gpGlobals->g.lprgMagic[gpGlobals->g.rgObject[w].magic.wMagicNumber]);
          wCostMP = p->wCostMP;
 
@@ -2441,6 +2596,117 @@ PAL_BattleShowPlayerPreMagicAnim(
       }
    }
 
+   PAL_BattleDelay(1, 0, TRUE);
+}
+
+static VOID
+PAL_BattleShowPlayerWeaponSkillAnim(
+   WORD         wPlayerIndex,
+   BOOL         fSummon
+)
+/*++
+  Purpose:
+
+    Show the weapon attack gesture (frames 7 -> 8 -> 9) for weapon-bound redesigned skills,
+    keeping the player in their weapon strike follow-through pose while the skill effect plays.
+
+--*/
+{
+   int  i;
+   WORD wPlayerRole = gpGlobals->rgParty[wPlayerIndex].wPlayerRole;
+   WORD wMaxFrame = (g_Battle.rgPlayer[wPlayerIndex].lpSprite != NULL)
+      ? (WORD)PAL_SpriteGetNumFrames(g_Battle.rgPlayer[wPlayerIndex].lpSprite) : 10;
+
+   // Step forward into weapon windup (frame 7)
+   g_Battle.rgPlayer[wPlayerIndex].wCurrentFrame = (wMaxFrame > 7) ? 7 : 0;
+   for (i = 0; i < 4; i++)
+   {
+      g_Battle.rgPlayer[wPlayerIndex].pos =
+         PAL_XY(PAL_X(g_Battle.rgPlayer[wPlayerIndex].pos) - (4 - i),
+                PAL_Y(g_Battle.rgPlayer[wPlayerIndex].pos) - (4 - i) / 2);
+
+      PAL_BattleDelay(1, 0, TRUE);
+   }
+
+   // Play character attack shout for non-summon weapon skills (leave skill SFX clean for summons)
+   if (!fSummon && gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] > 0 &&
+       gpGlobals->g.PlayerRoles.rgwAttackSound[wPlayerRole] != 0)
+   {
+      AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwAttackSound[wPlayerRole]);
+   }
+
+   // Weapon swing lunge (frame 8)
+   g_Battle.rgPlayer[wPlayerIndex].wCurrentFrame = (wMaxFrame > 8) ? 8 : ((wMaxFrame > 7) ? 7 : 0);
+   g_Battle.rgPlayer[wPlayerIndex].pos =
+      PAL_XY(PAL_X(g_Battle.rgPlayer[wPlayerIndex].pos) - 10,
+             PAL_Y(g_Battle.rgPlayer[wPlayerIndex].pos) - 5);
+   PAL_BattleDelay(2, 0, TRUE);
+
+   // Weapon strike follow-through (frame 9), held while the skill VFX executes
+   g_Battle.rgPlayer[wPlayerIndex].wCurrentFrame = (wMaxFrame > 9) ? 9 : ((wMaxFrame > 8) ? 8 : 0);
+   g_Battle.rgPlayer[wPlayerIndex].pos =
+      PAL_XY(PAL_X(g_Battle.rgPlayer[wPlayerIndex].pos) - 6,
+             PAL_Y(g_Battle.rgPlayer[wPlayerIndex].pos) - 3);
+   PAL_BattleDelay(2, 0, TRUE);
+}
+
+static VOID
+PAL_BattleShowPlayerMengSheTailAnim(
+   WORD         wPlayerIndex,
+   SHORT        sTarget
+)
+/*++
+  Purpose:
+
+    Show Zhao Ling'er MengShe's authentic tail-whip physical attack gesture (matching
+    PAL_BattleShowPlayerAttackAnim on F[5]: leaping forward in frame 8 and whipping her
+    serpent tail mid-air in frame 9), holding frame 9 while the heavy-hit VFX strikes.
+
+--*/
+{
+   WORD wPlayerRole = gpGlobals->rgParty[wPlayerIndex].wPlayerRole;
+   INT  enemy_x = 150, enemy_y = 112, dist = 0, x, y;
+
+   if (sTarget >= 0 && sTarget <= g_Battle.wMaxEnemyIndex &&
+       g_Battle.rgEnemy[sTarget].wObjectID != 0)
+   {
+      enemy_x = PAL_X(g_Battle.rgEnemy[sTarget].pos);
+      enemy_y = PAL_Y(g_Battle.rgEnemy[sTarget].pos);
+      if (sTarget >= 3)
+      {
+         dist = (sTarget - wPlayerIndex) * 8;
+      }
+      x = enemy_x - dist + 64;
+      y = enemy_y + dist + 20;
+   }
+   else
+   {
+      // All-enemy tail sweep: leap to center-front of the enemy formation
+      x = 176;
+      y = 134;
+   }
+
+   if (gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] > 0 &&
+       gpGlobals->g.PlayerRoles.rgwAttackSound[wPlayerRole] != 0)
+   {
+      AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwAttackSound[wPlayerRole]);
+   }
+
+   // Frame 8: coiled leap forward (identical to vanilla MengShe normal attack)
+   g_Battle.rgPlayer[wPlayerIndex].wCurrentFrame = 8;
+   g_Battle.rgPlayer[wPlayerIndex].pos = PAL_XY(x, y);
+   PAL_BattleDelay(2, 0, TRUE);
+
+   x -= 10;
+   y -= 2;
+   g_Battle.rgPlayer[wPlayerIndex].pos = PAL_XY(x, y);
+   PAL_BattleDelay(1, 0, TRUE);
+
+   // Frame 9: mid-air serpent tail whip strike (with built-in F[5] white tail-swish arc)
+   g_Battle.rgPlayer[wPlayerIndex].wCurrentFrame = 9;
+   x -= 16;
+   y -= 4;
+   g_Battle.rgPlayer[wPlayerIndex].pos = PAL_XY(x, y);
    PAL_BattleDelay(1, 0, TRUE);
 }
 
@@ -3284,6 +3550,62 @@ PAL_BattlePlayerValidateAction(
       break;
 
    case kBattleActionMagic:
+      if (PAL_SkillRedesignEnabled() && PAL_SkillIsExtObjectID(wObjectID))
+      {
+         SKILLID skillId = PAL_SkillIDFromObjectID(wObjectID);
+         const SKILLDEF *def = PAL_SkillGetDef(skillId);
+         WORD wLevel = gpGlobals->g.PlayerRoles.rgwLevel[wPlayerRole];
+         if (wLevel == 0) wLevel = 1;
+
+         if (def == NULL ||
+             !PAL_SkillIsUnlocked(skillId, wLevel) ||
+             !PAL_SkillCheckProfPrereqs(skillId) ||
+             !PAL_SkillCheckWeaponReqForRole(wPlayerRole, def->weaponReq) ||
+             !PAL_SkillCanAfford(skillId, wPlayerRole))
+         {
+            fValid = FALSE;
+         }
+
+         // Silence blocks spell/support skills (physical martial/whip/throw/blade/snake/qigong still usable)
+         if (gpGlobals->rgPlayerStatus[wPlayerRole][kStatusSilence] > 0 && def != NULL &&
+             def->dmgAttr != kDmgAttrPhysical)
+         {
+            fValid = FALSE;
+         }
+
+         if (!fValid)
+         {
+            g_Battle.rgPlayer[wPlayerIndex].action.ActionType = kBattleActionDefend;
+            g_Battle.rgPlayer[wPlayerIndex].action.wActionID = 0;
+         }
+         else if (def->fToEnemy)
+         {
+            if (def->fApplyToAll)
+            {
+               g_Battle.rgPlayer[wPlayerIndex].action.sTarget = -1;
+            }
+            else if (sTarget == -1 || sTarget > g_Battle.wMaxEnemyIndex ||
+                     g_Battle.rgEnemy[sTarget].wObjectID == 0 ||
+                     (SHORT)g_Battle.rgEnemy[sTarget].e.wHealth <= 0)
+            {
+               g_Battle.rgPlayer[wPlayerIndex].action.sTarget = PAL_BattleSelectAutoTarget();
+            }
+            fToEnemy = TRUE;
+         }
+         else
+         {
+            if (def->fApplyToAll)
+            {
+               g_Battle.rgPlayer[wPlayerIndex].action.sTarget = -1;
+            }
+            else if (sTarget == -1)
+            {
+               g_Battle.rgPlayer[wPlayerIndex].action.sTarget = wPlayerIndex;
+            }
+         }
+         break;
+      }
+
       //
       // Make sure player actually has the magic to be used
       //
@@ -3573,6 +3895,1290 @@ FIGHT_DetectMagicTargetChange(
    return sTarget;
 }
 
+static VOID
+PAL_BattlePlaySafeRedesignedDefAnim(
+   WORD         wPlayerIndex,
+   WORD         wProxyObj,
+   SHORT        sTarget
+)
+{
+   WORD wMagicNum, wType;
+   if (wProxyObj == 0 || wProxyObj >= MAX_OBJECTS)
+   {
+      PAL_BattleDelay(4, 0, TRUE);
+      return;
+   }
+   wMagicNum = gpGlobals->g.rgObject[wProxyObj].magic.wMagicNumber;
+   if (wMagicNum >= (WORD)gpGlobals->g.nMagic ||
+       (wMagicNum == 0 && wProxyObj < 0x0120))
+   {
+      PAL_BattleDelay(4, 0, TRUE);
+      return;
+   }
+   wType = gpGlobals->g.lprgMagic[wMagicNum].wType;
+   if (wType == kMagicTypeApplyToParty)
+   {
+      PAL_BattleShowPlayerDefMagicAnim(wPlayerIndex, wProxyObj, -1);
+   }
+   else if (wType == kMagicTypeApplyToPlayer || wType == kMagicTypeTrance)
+   {
+      SHORT sAnimTarget = (sTarget >= 0 && sTarget <= gpGlobals->wMaxPartyMemberIndex) ? sTarget : (SHORT)wPlayerIndex;
+      PAL_BattleShowPlayerDefMagicAnim(wPlayerIndex, wProxyObj, sAnimTarget);
+   }
+   else
+   {
+      PAL_BattleDelay(4, 0, TRUE);
+   }
+}
+
+static VOID
+PAL_BattleShowAnuPoisonCloudAnim(
+   WORD         wPlayerIndex,
+   WORD         wProxyObj,
+   SHORT        sTarget,
+   INT          iCloudMode
+)
+{
+   const int effectpos[3][2] = { { 70, 140 }, { 100, 110 }, { 160, 100 } };
+   const int extraGodPos[2][2] = { { 125, 130 }, { 85, 92 } };
+   const BYTE rgGodColors[5] = { 0x60, 0x10, 0x80, 0x30, 0xC0 }; // Purple, Crimson, Cyan-Green, Toxic Yellow, Dark Green
+   LPSPRITE lpSpriteEffect = NULL;
+   INT iEffectNum = 25;
+   INT iSound = 0;
+   INT l, n, totalFrames, i, k;
+   SHORT sXOff = -4, sYOff = -20;
+   SHORT sPrevBgShift = g_Battle.sBackgroundColorShift;
+   DWORD dwTime = SDL_GetTicks();
+
+   if (wProxyObj != 0 && wProxyObj < MAX_OBJECTS)
+   {
+      WORD wMNum = gpGlobals->g.rgObject[wProxyObj].magic.wMagicNumber;
+      if (wMNum > 0 && wMNum < (WORD)gpGlobals->g.nMagic)
+      {
+         iEffectNum = gpGlobals->g.lprgMagic[wMNum].wEffect;
+         iSound     = gpGlobals->g.lprgMagic[wMNum].wSound;
+         sXOff      = (SHORT)gpGlobals->g.lprgMagic[wMNum].wXOffset;
+         sYOff      = (SHORT)gpGlobals->g.lprgMagic[wMNum].wYOffset;
+      }
+   }
+
+   l = PAL_MKFGetDecompressedSize(iEffectNum, gpGlobals->f.fpFIRE);
+   if (l <= 0)
+   {
+      PAL_BattleDelay(4, 0, TRUE);
+      return;
+   }
+
+   lpSpriteEffect = (LPSPRITE)UTIL_malloc(l);
+   PAL_MKFDecompressChunk((LPBYTE)lpSpriteEffect, l, iEffectNum, gpGlobals->f.fpFIRE);
+   n = PAL_SpriteGetNumFrames(lpSpriteEffect);
+   if (n <= 0)
+   {
+      free(lpSpriteEffect);
+      PAL_BattleDelay(4, 0, TRUE);
+      return;
+   }
+
+   if (wPlayerIndex != (WORD)-1)
+   {
+      g_Battle.rgPlayer[wPlayerIndex].wCurrentFrame = 6;
+   }
+
+   if (iCloudMode == 2)
+   {
+      g_Battle.sBackgroundColorShift = -5;
+   }
+
+   totalFrames = (iCloudMode == 2) ? (n * 2 + 6) : (n + 4);
+   if (iSound != 0)
+   {
+      AUDIO_PlaySound(iSound);
+   }
+   else
+   {
+      AUDIO_PlaySound(153);
+   }
+
+   for (i = 0; i < totalFrames; i++)
+   {
+      LPCBITMAPRLE frame = PAL_SpriteGetFrame(lpSpriteEffect, i % n);
+      INT fw = PAL_RLEGetWidth(frame);
+      INT fh = PAL_RLEGetHeight(frame);
+
+      PAL_DelayUntil(dwTime);
+      dwTime = SDL_GetTicks() + 65;
+
+      if (iCloudMode == 2 && i >= totalFrames - 6)
+      {
+         VIDEO_ShakeScreen(i, 3);
+      }
+      if (i == n && iCloudMode == 2)
+      {
+         AUDIO_PlaySound((iSound != 0) ? iSound : 153);
+      }
+
+      PAL_BattleMakeScene();
+      VIDEO_CopyEntireSurface(g_Battle.lpSceneBuf, gpScreen);
+
+      if (iCloudMode == 0)
+      {
+         // Single crimson/red poison cloud (瘴毒咒)
+         SHORT t = (sTarget >= 0 && sTarget <= g_Battle.wMaxEnemyIndex &&
+            g_Battle.rgEnemy[sTarget].wObjectID != 0) ? sTarget : (SHORT)PAL_BattleSelectAutoTarget();
+         if (t >= 0)
+         {
+            INT x = PAL_X(g_Battle.rgEnemy[t].pos) + sXOff - fw / 2;
+            INT y = PAL_Y(g_Battle.rgEnemy[t].pos) + sYOff - fh;
+            PAL_RLEBlitMonoColor(frame, gpScreen, PAL_XY(x, y), 0x10, 0);
+         }
+      }
+      else if (iCloudMode == 1)
+      {
+         // Triple grey poison clouds (腐尸毒)
+         for (k = 0; k < 3; k++)
+         {
+            LPCBITMAPRLE f = PAL_SpriteGetFrame(lpSpriteEffect, (i + k * 2) % n);
+            INT x = effectpos[k][0] + sXOff - PAL_RLEGetWidth(f) / 2;
+            INT y = effectpos[k][1] + sYOff - PAL_RLEGetHeight(f);
+            PAL_RLEBlitMonoColor(f, gpScreen, PAL_XY(x, y), 0x00, 0);
+         }
+      }
+      else if (iCloudMode == 3)
+      {
+         // Triple toxic-yellow poison clouds (万毒蚀天: matches yellow cloud in 毒神 so all 4 poison tiers have unique colors)
+         for (k = 0; k < 3; k++)
+         {
+            LPCBITMAPRLE f = PAL_SpriteGetFrame(lpSpriteEffect, (i + k * 2) % n);
+            INT x = effectpos[k][0] + sXOff - PAL_RLEGetWidth(f) / 2;
+            INT y = effectpos[k][1] + sYOff - PAL_RLEGetHeight(f);
+            PAL_RLEBlitMonoColor(f, gpScreen, PAL_XY(x, y), 0x30, 0);
+         }
+      }
+      else
+      {
+         // Multi-colored / shifting mixed toxic clouds (毒神: 3 clouds matching 万毒蚀天 layout, colorful!)
+         INT shift = i / 3;
+         for (k = 0; k < 3; k++)
+         {
+            LPCBITMAPRLE f = PAL_SpriteGetFrame(lpSpriteEffect, (i + k * 2) % n);
+            INT x = effectpos[k][0] + sXOff - PAL_RLEGetWidth(f) / 2;
+            INT y = effectpos[k][1] + sYOff - PAL_RLEGetHeight(f);
+            BYTE col = rgGodColors[(k + shift) % 5];
+            PAL_RLEBlitMonoColor(f, gpScreen, PAL_XY(x, y), col, 0);
+         }
+      }
+
+      PAL_BattleUIUpdate();
+      VIDEO_UpdateScreen(NULL);
+   }
+
+   g_Battle.sBackgroundColorShift = sPrevBgShift;
+   VIDEO_ShakeScreen(0, 0);
+   free(lpSpriteEffect);
+}
+
+// Helper: decode a PAL RLE frame, crop opaque bounds (optionally trimming detached ground shadow),
+// horizontally mirror it so enemies originally facing right now face LEFT toward the enemy formation,
+// and scale proportionally onto lpDstSurface centered at (centerX, centerY).
+static VOID
+PAL_BattleBlitRLEFlipXScaled(
+   LPCBITMAPRLE lpBitmapRLE,
+   SDL_Surface *lpDstSurface,
+   INT          centerX,
+   INT          centerY,
+   FLOAT        flScale,
+   INT          iMaxSrcY
+)
+{
+   const BYTE *p = (const BYTE *)lpBitmapRLE;
+   INT         srcW, srcH, x, y;
+   UINT        uiLen, i;
+   LPBYTE      decoded;
+   INT         minX, maxX, minY, maxY, cropW, cropH, dstW, dstH, dx0, dy0;
+
+   if (p == NULL || lpDstSurface == NULL || flScale <= 0.05f)
+   {
+      return;
+   }
+
+   if (p[0] == 0x02 && p[1] == 0x00 && p[2] == 0x00 && p[3] == 0x00)
+   {
+      p += 4;
+   }
+
+   srcW = p[0] | (p[1] << 8);
+   srcH = p[2] | (p[3] << 8);
+   if (srcW <= 0 || srcH <= 0 || srcW > 320 || srcH > 240)
+   {
+      return;
+   }
+
+   uiLen = (UINT)(srcW * srcH);
+   decoded = (LPBYTE)UTIL_malloc(uiLen);
+   if (decoded == NULL)
+   {
+      return;
+   }
+   memset(decoded, 0xFF, uiLen);
+
+   p += 4;
+   for (i = 0; i < uiLen; )
+   {
+      BYTE T = *p++;
+      if ((T & 0x80) && T <= 0x80 + (UINT)srcW)
+      {
+         i += (UINT)(T - 0x80);
+      }
+      else
+      {
+         UINT copyLen = T;
+         if (i + copyLen > uiLen)
+         {
+            copyLen = uiLen - i;
+         }
+         memcpy(&decoded[i], p, copyLen);
+         p += T;
+         i += copyLen;
+      }
+   }
+
+   {
+      INT yLimit = (iMaxSrcY > 0 && iMaxSrcY < srcH) ? iMaxSrcY : srcH;
+      minX = srcW; maxX = -1;
+      minY = yLimit; maxY = -1;
+      for (y = 0; y < yLimit; y++)
+      {
+         for (x = 0; x < srcW; x++)
+         {
+            if (decoded[y * srcW + x] != 0xFF)
+            {
+               if (x < minX) minX = x;
+               if (x > maxX) maxX = x;
+               if (y < minY) minY = y;
+               if (y > maxY) maxY = y;
+            }
+         }
+      }
+   }
+
+   if (maxX < minX || maxY < minY)
+   {
+      free(decoded);
+      return;
+   }
+
+   cropW = maxX - minX + 1;
+   cropH = maxY - minY + 1;
+   dstW = (INT)(cropW * flScale + 0.5f);
+   dstH = (INT)(cropH * flScale + 0.5f);
+   if (dstW < 1) dstW = 1;
+   if (dstH < 1) dstH = 1;
+
+   dx0 = centerX - dstW / 2;
+   dy0 = centerY - dstH / 2;
+
+   for (y = 0; y < dstH; y++)
+   {
+      INT py = dy0 + y;
+      INT sy;
+      if (py < 0 || py >= lpDstSurface->h) continue;
+      sy = minY + (y * cropH) / dstH;
+      if (sy > maxY) sy = maxY;
+
+      for (x = 0; x < dstW; x++)
+      {
+         INT  px = dx0 + x;
+         INT  sx;
+         BYTE pix;
+         if (px < 0 || px >= lpDstSurface->w) continue;
+         // Horizontal mirror: maxX -> minX so critters face LEFT toward enemies
+         sx = maxX - (x * cropW) / dstW;
+         if (sx < minX) sx = minX;
+
+         pix = decoded[sy * srcW + sx];
+         if (pix != 0xFF)
+         {
+            ((LPBYTE)lpDstSurface->pixels)[py * lpDstSurface->pitch + px] = pix;
+         }
+      }
+   }
+
+   free(decoded);
+}
+
+static VOID
+PAL_BattleShowAnuSwarmAnim(
+   WORD         wPlayerIndex,
+   WORD         wProxyObj,
+   BOOL         fIsGuGod
+)
+{
+   // Extract the EXACT (cx, cy) slot of every bee on every frame of vanilla 御蜂术 (FIRE.MKF[16]),
+   // track each bee across the 8 frames so species stays consistent as it flies:
+   // - 百蛊噬灵 (fIsGuGod == FALSE): replace EVERY bee slot with a flipped venomous critter facing LEFT.
+   // - 蛊神 (fIsGuGod == TRUE): same exact replacement, while preserving ~25% of the original FIRE[16] bees!
+   typedef struct tagCRITTERSPEC {
+      LPCWSTR szCHS;
+      LPCWSTR szCHT;
+      FLOAT   flScale;
+   } CRITTERSPEC;
+
+   static const CRITTERSPEC c_rgCritterSpecs[] = {
+      { L"小蜘蛛",   L"小蜘蛛",   0.50f },
+      { L"小毒蝎",   L"小毒蠍",   0.40f },
+      { L"赤蜈蚣",   L"赤蜈蚣",   0.36f },
+      { L"赤色小蛇", L"赤色小蛇", 0.54f },
+      { L"绿色小蛇", L"綠色小蛇", 0.54f },
+      { L"血口虫",   L"血口蟲",   0.42f }
+   };
+   const INT nSpecCount = (INT)(sizeof(c_rgCritterSpecs) / sizeof(c_rgCritterSpecs[0]));
+
+   typedef struct tagBEESLOT {
+      INT cx, cy;
+      INT minX, maxX, minY, maxY;
+      INT trackId;
+   } BEESLOT;
+
+   LPSPRITE rgCritters[8];
+   INT      rgCritterFrames[8];
+   FLOAT    rgCritterScale[8];
+   INT      nCritters = 0;
+
+   LPSPRITE lpBeeFire = NULL;
+   INT      nBeeFrames = 0;
+   LPBYTE   rgBeeDecoded[12];
+   INT      rgBeeW[12], rgBeeH[12];
+   BEESLOT  rgSlots[12][48];
+   INT      rgSlotCount[12];
+
+   FILE    *fpAbc = NULL;
+   SHORT    sPrevBgShift = g_Battle.sBackgroundColorShift;
+   INT      i, f, k, totalFrames;
+   DWORD    dwTime = SDL_GetTicks();
+
+   memset(rgCritters, 0, sizeof(rgCritters));
+   memset(rgCritterFrames, 0, sizeof(rgCritterFrames));
+   memset(rgBeeDecoded, 0, sizeof(rgBeeDecoded));
+   memset(rgBeeW, 0, sizeof(rgBeeW));
+   memset(rgBeeH, 0, sizeof(rgBeeH));
+   memset(rgSlotCount, 0, sizeof(rgSlotCount));
+
+   // 1. Load flipped venomous critter sprites from ABC.MKF
+   fpAbc = UTIL_OpenRequiredFile("abc.mkf");
+   if (fpAbc != NULL)
+   {
+      INT idx;
+      for (idx = 0; idx < nSpecCount && nCritters < 8; idx++)
+      {
+         WORD oid;
+         for (oid = 398; oid < MAX_OBJECTS && nCritters < 8; oid++)
+         {
+            LPCWSTR sz = PAL_GetWord(oid);
+            if (sz != NULL &&
+                (wcsstr(sz, c_rgCritterSpecs[idx].szCHS) != NULL ||
+                 wcsstr(sz, c_rgCritterSpecs[idx].szCHT) != NULL))
+            {
+               WORD wEid = gpGlobals->g.rgObject[oid].enemy.wEnemyID;
+               INT szChunk = (wEid < (WORD)gpGlobals->g.nEnemy)
+                  ? PAL_MKFGetDecompressedSize(wEid, fpAbc) : 0;
+               if (szChunk > 0)
+               {
+                  LPSPRITE spr = (LPSPRITE)UTIL_malloc(szChunk);
+                  PAL_MKFDecompressChunk((LPBYTE)spr, szChunk, wEid, fpAbc);
+                  INT nf = PAL_SpriteGetNumFrames(spr);
+                  LPCBITMAPRLE f0 = (nf > 0) ? PAL_SpriteGetFrame(spr, 0) : NULL;
+                  if (f0 != NULL && PAL_RLEGetWidth(f0) <= 96 && PAL_RLEGetHeight(f0) <= 96)
+                  {
+                     rgCritters[nCritters] = spr;
+                     rgCritterFrames[nCritters] = nf;
+                     rgCritterScale[nCritters] = c_rgCritterSpecs[idx].flScale;
+                     nCritters++;
+                     break;
+                  }
+                  free(spr);
+               }
+            }
+         }
+      }
+      fclose(fpAbc);
+   }
+
+   // 2. Load vanilla 御蜂术 (FIRE.MKF[16]) and extract exact bee positions per frame
+   if (gpGlobals->f.fpFIRE != NULL)
+   {
+      INT lBee = PAL_MKFGetDecompressedSize(16, gpGlobals->f.fpFIRE);
+      if (lBee > 0)
+      {
+         lpBeeFire = (LPSPRITE)UTIL_malloc(lBee);
+         PAL_MKFDecompressChunk((LPBYTE)lpBeeFire, lBee, 16, gpGlobals->f.fpFIRE);
+         nBeeFrames = PAL_SpriteGetNumFrames(lpBeeFire);
+         if (nBeeFrames > 12) nBeeFrames = 12;
+      }
+   }
+
+   if (lpBeeFire != NULL && nBeeFrames > 0)
+   {
+      INT nextTrack = 0;
+      for (f = 0; f < nBeeFrames; f++)
+      {
+         LPCBITMAPRLE rle = PAL_SpriteGetFrame(lpBeeFire, f);
+         const BYTE  *p = (const BYTE *)rle;
+         INT          w, h, x, y;
+         UINT         uiLen, pos;
+         LPBYTE       buf, vis;
+         INT         *qx, *qy;
+
+         if (p == NULL) continue;
+         if (p[0] == 0x02 && p[1] == 0x00 && p[2] == 0x00 && p[3] == 0x00) p += 4;
+         w = p[0] | (p[1] << 8);
+         h = p[2] | (p[3] << 8);
+         if (w <= 0 || h <= 0 || w > 320 || h > 240) continue;
+
+         uiLen = (UINT)(w * h);
+         buf = (LPBYTE)UTIL_malloc(uiLen);
+         memset(buf, 0xFF, uiLen);
+         p += 4;
+         for (pos = 0; pos < uiLen; )
+         {
+            BYTE T = *p++;
+            if ((T & 0x80) && T <= 0x80 + (UINT)w)
+            {
+               pos += (UINT)(T - 0x80);
+            }
+            else
+            {
+               UINT copyLen = T;
+               if (pos + copyLen > uiLen) copyLen = uiLen - pos;
+               memcpy(&buf[pos], p, copyLen);
+               p += T;
+               pos += copyLen;
+            }
+         }
+
+         rgBeeDecoded[f] = buf;
+         rgBeeW[f] = w;
+         rgBeeH[f] = h;
+
+         // Connected-component clustering (2px radius merges each bee's wings + body cleanly)
+         vis = (LPBYTE)UTIL_calloc(1, uiLen);
+         qx = (INT *)UTIL_malloc(uiLen * sizeof(INT));
+         qy = (INT *)UTIL_malloc(uiLen * sizeof(INT));
+
+         for (y = 0; y < h; y++)
+         {
+            for (x = 0; x < w; x++)
+            {
+               if (buf[y * w + x] != 0xFF && !vis[y * w + x])
+               {
+                  INT head = 0, tail = 0;
+                  INT minx = x, maxx = x, miny = y, maxy = y, area = 0;
+                  qx[tail] = x; qy[tail] = y; tail++;
+                  vis[y * w + x] = 1;
+                  while (head < tail)
+                  {
+                     INT cx = qx[head], cy = qy[head];
+                     INT dy, dx;
+                     head++;
+                     area++;
+                     if (cx < minx) minx = cx;
+                     if (cx > maxx) maxx = cx;
+                     if (cy < miny) miny = cy;
+                     if (cy > maxy) maxy = cy;
+                     for (dy = -2; dy <= 2; dy++)
+                     {
+                        for (dx = -2; dx <= 2; dx++)
+                        {
+                           INT nx = cx + dx, ny = cy + dy;
+                           if (nx >= 0 && nx < w && ny >= 0 && ny < h &&
+                               buf[ny * w + nx] != 0xFF && !vis[ny * w + nx])
+                           {
+                              vis[ny * w + nx] = 1;
+                              qx[tail] = nx; qy[tail] = ny; tail++;
+                           }
+                        }
+                     }
+                  }
+                  if (area >= 12 && rgSlotCount[f] < 48)
+                  {
+                     BEESLOT *sl = &rgSlots[f][rgSlotCount[f]++];
+                     sl->cx = (minx + maxx) / 2;
+                     sl->cy = (miny + maxy) / 2;
+                     sl->minX = minx; sl->maxX = maxx;
+                     sl->minY = miny; sl->maxY = maxy;
+                     sl->trackId = -1;
+                  }
+               }
+            }
+         }
+
+         free(vis);
+         free(qx);
+         free(qy);
+
+         // Track each bee slot across frames so each bug preserves its species while flying leftward
+         if (f == 0)
+         {
+            for (k = 0; k < rgSlotCount[0]; k++)
+            {
+               rgSlots[0][k].trackId = nextTrack++;
+            }
+         }
+         else
+         {
+            BOOL usedPrev[48];
+            memset(usedPrev, 0, sizeof(usedPrev));
+            for (k = 0; k < rgSlotCount[f]; k++)
+            {
+               INT pr, bestP = -1, bestDist = 34 * 34;
+               for (pr = 0; pr < rgSlotCount[f - 1]; pr++)
+               {
+                  INT dx, dy, d2;
+                  if (usedPrev[pr]) continue;
+                  // Bees fly leftward (~10px/frame), so bias expected position slightly left
+                  dx = rgSlots[f][k].cx - (rgSlots[f - 1][pr].cx - 10);
+                  dy = rgSlots[f][k].cy - rgSlots[f - 1][pr].cy;
+                  d2 = dx * dx + dy * dy;
+                  if (d2 < bestDist)
+                  {
+                     bestDist = d2;
+                     bestP = pr;
+                  }
+               }
+               if (bestP >= 0)
+               {
+                  rgSlots[f][k].trackId = rgSlots[f - 1][bestP].trackId;
+                  usedPrev[bestP] = TRUE;
+               }
+               else
+               {
+                  rgSlots[f][k].trackId = nextTrack++;
+               }
+            }
+         }
+      }
+   }
+
+   // Fallback safely to proxy if assets could not be loaded
+   if (nCritters == 0 || nBeeFrames == 0)
+   {
+      for (i = 0; i < nCritters; i++) if (rgCritters[i] != NULL) free(rgCritters[i]);
+      for (f = 0; f < 12; f++) if (rgBeeDecoded[f] != NULL) free(rgBeeDecoded[f]);
+      if (lpBeeFire != NULL) free(lpBeeFire);
+      PAL_BattleShowPlayerOffMagicAnim(wPlayerIndex, wProxyObj, -1, FALSE);
+      return;
+   }
+
+   if (wPlayerIndex != (WORD)-1)
+   {
+      g_Battle.rgPlayer[wPlayerIndex].wCurrentFrame = 6;
+   }
+   if (fIsGuGod)
+   {
+      g_Battle.sBackgroundColorShift = -5;
+   }
+
+   // Match vanilla 御蜂术 cadence (50ms/frame, 3 loops for 百蛊噬灵, 4 loops for 蛊神)
+   totalFrames = nBeeFrames * (fIsGuGod ? 4 : 3);
+   AUDIO_PlaySound(133);
+
+   for (i = 0; i < totalFrames; i++)
+   {
+      INT curF = i % nBeeFrames;
+      INT beeOffX = 160 - rgBeeW[curF] / 2;
+      INT beeOffY = 200 - rgBeeH[curF];
+
+      PAL_DelayUntil(dwTime);
+      dwTime = SDL_GetTicks() + 50;
+
+      if (fIsGuGod && i >= totalFrames - 8)
+      {
+         VIDEO_ShakeScreen(i, 3);
+      }
+      if (i > 0 && (i % nBeeFrames) == 0)
+      {
+         AUDIO_PlaySound(133);
+      }
+
+      PAL_BattleMakeScene();
+      VIDEO_CopyEntireSurface(g_Battle.lpSceneBuf, gpScreen);
+
+      for (k = 0; k < rgSlotCount[curF]; k++)
+      {
+         const BEESLOT *sl = &rgSlots[curF][k];
+         INT screenX = beeOffX + sl->cx;
+         INT screenY = beeOffY + sl->cy;
+
+         if (fIsGuGod && (sl->trackId % 4 == 0) && rgBeeDecoded[curF] != NULL)
+         {
+            // Gu God: preserve the actual original 御蜂术 bee pixels at ~25% of bee positions!
+            INT bx, by;
+            for (by = sl->minY; by <= sl->maxY; by++)
+            {
+               INT py = beeOffY + by;
+               if (py < 0 || py >= gpScreen->h) continue;
+               for (bx = sl->minX; bx <= sl->maxX; bx++)
+               {
+                  BYTE pix = rgBeeDecoded[curF][by * rgBeeW[curF] + bx];
+                  if (pix != 0xFF)
+                  {
+                     INT px = beeOffX + bx;
+                     if (px >= 0 && px < gpScreen->w)
+                     {
+                        ((LPBYTE)gpScreen->pixels)[py * gpScreen->pitch + px] = pix;
+                     }
+                  }
+               }
+            }
+         }
+         else
+         {
+            // Replace this exact bee position with a horizontally-flipped venomous critter!
+            INT sIdx = sl->trackId % nCritters;
+            LPCBITMAPRLE frame = PAL_SpriteGetFrame(
+               rgCritters[sIdx],
+               (i + sl->trackId) % rgCritterFrames[sIdx]);
+            if (frame != NULL)
+            {
+               PAL_BattleBlitRLEFlipXScaled(
+                  frame, gpScreen, screenX, screenY, rgCritterScale[sIdx], 0);
+            }
+         }
+      }
+
+      PAL_BattleUIUpdate();
+      VIDEO_UpdateScreen(NULL);
+   }
+
+   g_Battle.sBackgroundColorShift = sPrevBgShift;
+   VIDEO_ShakeScreen(0, 0);
+   for (i = 0; i < nCritters; i++)
+   {
+      if (rgCritters[i] != NULL) free(rgCritters[i]);
+   }
+   for (f = 0; f < 12; f++)
+   {
+      if (rgBeeDecoded[f] != NULL) free(rgBeeDecoded[f]);
+   }
+   if (lpBeeFire != NULL) free(lpBeeFire);
+}
+
+static VOID
+PAL_BattlePlaySafeRedesignedOffAnim(
+   WORD         wPlayerIndex,
+   WORD         wProxyObj,
+   SHORT        sHitTarget
+)
+{
+   WORD wMagicNum, wType;
+   if (wProxyObj == 0 || wProxyObj >= MAX_OBJECTS)
+   {
+      PAL_BattleDelay(4, 0, TRUE);
+      return;
+   }
+   wMagicNum = gpGlobals->g.rgObject[wProxyObj].magic.wMagicNumber;
+   if (wMagicNum >= (WORD)gpGlobals->g.nMagic ||
+       (wMagicNum == 0 && wProxyObj < 0x0120))
+   {
+      PAL_BattleDelay(4, 0, TRUE);
+      return;
+   }
+   wType = gpGlobals->g.lprgMagic[wMagicNum].wType;
+   if (wType == kMagicTypeSummon)
+   {
+      WORD wEffObj;
+      for (wEffObj = 0; wEffObj < MAX_OBJECTS; wEffObj++)
+      {
+         if (gpGlobals->g.rgObject[wEffObj].magic.wMagicNumber == gpGlobals->g.lprgMagic[wMagicNum].wEffect)
+         {
+            break;
+         }
+      }
+      if (wEffObj < MAX_OBJECTS)
+      {
+         PAL_BattleShowPlayerSummonMagicAnim(wPlayerIndex, wProxyObj);
+      }
+      else
+      {
+         PAL_BattleDelay(4, 0, TRUE);
+      }
+   }
+   else if (wType == kMagicTypeNormal)
+   {
+      SHORT sAnimTarget = (sHitTarget >= 0 && sHitTarget <= g_Battle.wMaxEnemyIndex &&
+         g_Battle.rgEnemy[sHitTarget].wObjectID != 0)
+         ? sHitTarget
+         : (SHORT)PAL_BattleSelectAutoTarget();
+      if (sAnimTarget >= 0)
+      {
+         PAL_BattleShowPlayerOffMagicAnim(wPlayerIndex, wProxyObj, sAnimTarget, FALSE);
+      }
+      else
+      {
+         PAL_BattleDelay(4, 0, TRUE);
+      }
+   }
+   else if (wType == kMagicTypeAttackAll || wType == kMagicTypeAttackWhole || wType == kMagicTypeAttackField)
+   {
+      PAL_BattleShowPlayerOffMagicAnim(wPlayerIndex, wProxyObj, -1, FALSE);
+   }
+   else
+   {
+      PAL_BattleDelay(4, 0, TRUE);
+   }
+}
+
+static VOID
+PAL_BattlePerformRedesignedSkill(
+   WORD         wPlayerIndex,
+   WORD         wPlayerRole,
+   WORD         wObject,
+   SHORT        sTarget
+)
+{
+   SKILLID            skillId = PAL_SkillIDFromObjectID(wObject);
+   const SKILLDEF    *def = PAL_SkillGetDef(skillId);
+   WORD               wLevel = gpGlobals->g.PlayerRoles.rgwLevel[wPlayerRole];
+   WORD               wCostMP;
+   WORD               wProxyObj;
+   BOOL               fSummonAnim = FALSE;
+   int                i, hit, hitCount;
+
+   if (def == NULL)
+   {
+      return;
+   }
+   if (wLevel == 0)
+   {
+      wLevel = 1;
+   }
+
+   wCostMP = PAL_SkillGetCostMP(skillId, wLevel);
+   wProxyObj = PAL_SkillGetProxyObjectID(skillId, wLevel);
+
+   // Diablo 2 dual-weapon auto-swap: activate required weapon or best-stat weapon for universal/support skills
+   {
+      WORD wPrevBattleSprite = PAL_GetPlayerBattleSprite(wPlayerRole);
+      WORD wPrevHand = gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][wPlayerRole];
+      PAL_SkillAutoActivateWeaponForSkill(wPlayerRole, skillId);
+      if (PAL_GetPlayerBattleSprite(wPlayerRole) != wPrevBattleSprite ||
+          (wPlayerRole == SKILL_ROLE_LINGER &&
+           gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][wPlayerRole] != wPrevHand))
+      {
+         PAL_BattleReloadPlayerSprite(wPlayerIndex);
+      }
+   }
+
+   // Zhao Ling'er automatic MengShe transform on Snake skills (only after Lock Demon Tower awakening);
+   // on Five-Element & Holy skills keep current human form (only revert if currently in MengShe).
+   if (wPlayerRole == SKILL_ROLE_LINGER)
+   {
+      if (def->school == kSchoolSnakePhys && PAL_SkillIsLingerSnakeUnlocked() && !PAL_SkillIsLingerSnakeForm())
+      {
+         PAL_SkillSetLingerSnakeForm(TRUE);
+         PAL_BattleReloadPlayerSprite(wPlayerIndex);
+         PAL_BattleDelay(2, 0, TRUE);
+      }
+      else if ((def->school == kSchoolFiveElem || def->school == kSchoolHolyBless) &&
+               PAL_SkillIsLingerSnakeForm())
+      {
+         PAL_SkillSetLingerSnakeForm(FALSE);
+         PAL_BattleReloadPlayerSprite(wPlayerIndex);
+         PAL_BattleDelay(2, 0, TRUE);
+      }
+   }
+
+   if (wProxyObj != 0 && wProxyObj < MAX_OBJECTS)
+   {
+      WORD wProxyMagicNum = gpGlobals->g.rgObject[wProxyObj].magic.wMagicNumber;
+      if (wProxyMagicNum >= (WORD)gpGlobals->g.nMagic ||
+          (wProxyMagicNum == 0 && wProxyObj < 0x0120))
+      {
+         wProxyObj = 0;
+      }
+      else if (gpGlobals->g.lprgMagic[wProxyMagicNum].wType == kMagicTypeSummon)
+      {
+         fSummonAnim = TRUE;
+      }
+   }
+   else
+   {
+      wProxyObj = 0;
+   }
+
+   // Special case: Steal (飞龙探云手) has its own dash animation
+   if (skillId == kSkillXY_Steal)
+   {
+      if (!gpGlobals->fAutoBattle)
+      {
+         PAL_SkillDeductCost(skillId, wPlayerRole);
+      }
+      if (sTarget >= 0 && sTarget <= g_Battle.wMaxEnemyIndex && g_Battle.rgEnemy[sTarget].wObjectID != 0)
+      {
+         PAL_BattleStealFromEnemy((WORD)sTarget, 5);
+      }
+      return;
+   }
+
+   {
+      BOOL fIsSummonLike = (fSummonAnim || def->tier == kSkillTierUltimate || def->tier == kSkillTierSpecial);
+      BOOL fMengSheTailSkill = (def->tier != kSkillTierUltimate) &&
+         (wPlayerRole == SKILL_ROLE_LINGER && def->school == kSchoolSnakePhys && PAL_SkillIsLingerSnakeForm());
+      BOOL fWeaponSkill = (def->tier != kSkillTierUltimate) &&
+         ((wPlayerRole == SKILL_ROLE_YUERU && def->school == kSchoolWhip) ||
+          (wPlayerRole == SKILL_ROLE_ANU && def->school == kSchoolMiaoBlade) ||
+          (wPlayerRole == SKILL_ROLE_LINGER && def->school == kSchoolSnakePhys && !PAL_SkillIsLingerSnakeForm()));
+      if (fMengSheTailSkill)
+      {
+         SHORT sAnimTarget = def->fApplyToAll ? -1 : sTarget;
+         if (!def->fApplyToAll &&
+             (sAnimTarget < 0 || sAnimTarget > g_Battle.wMaxEnemyIndex ||
+              g_Battle.rgEnemy[sAnimTarget].wObjectID == 0 ||
+              (SHORT)g_Battle.rgEnemy[sAnimTarget].e.wHealth <= 0))
+         {
+            sAnimTarget = (SHORT)PAL_BattleSelectAutoTarget();
+         }
+         PAL_BattleShowPlayerMengSheTailAnim(wPlayerIndex, sAnimTarget);
+      }
+      else if (fWeaponSkill)
+      {
+         PAL_BattleShowPlayerWeaponSkillAnim(wPlayerIndex, fIsSummonLike);
+      }
+      else
+      {
+         PAL_BattleShowPlayerPreMagicAnim(wPlayerIndex, fIsSummonLike);
+      }
+   }
+
+   if (!gpGlobals->fAutoBattle)
+   {
+      PAL_SkillDeductCost(skillId, wPlayerRole);
+   }
+
+   // --- Buff skills ---
+   if (def->tier == kSkillTierBuff)
+   {
+      WORD wTargetRole = (sTarget >= 0 && sTarget <= gpGlobals->wMaxPartyMemberIndex) ?
+         gpGlobals->rgParty[sTarget].wPlayerRole : wPlayerRole;
+
+      if (skillId == kSkillXY_JiuShen && fSummonAnim && wProxyObj != 0)
+      {
+         PAL_BattlePlaySafeRedesignedOffAnim(wPlayerIndex, wProxyObj, -1);
+      }
+      else
+      {
+         PAL_BattlePlaySafeRedesignedDefAnim(wPlayerIndex, wProxyObj, sTarget);
+      }
+
+      if (skillId == kSkillXY_JiuShen)
+      {
+         int p;
+         if (!g_SkillBattle.fDummyBattle)
+         {
+            g_SkillBattle.fJiuShenUsedInBattle = TRUE;
+         }
+         for (p = 0; p <= gpGlobals->wMaxPartyMemberIndex; p++)
+         {
+            WORD wTRole = gpGlobals->rgParty[p].wPlayerRole;
+            WORD wMaxMP, wMPAdd;
+            if (gpGlobals->g.PlayerRoles.rgwHP[wTRole] == 0)
+            {
+               continue;
+            }
+            PAL_SkillAddPlayerSP(wTRole, 45);
+            wMaxMP = gpGlobals->g.PlayerRoles.rgwMaxMP[wTRole];
+            wMPAdd = (WORD)(wMaxMP / 5);
+            if (wMPAdd < 20) wMPAdd = 20;
+            if (gpGlobals->g.PlayerRoles.rgwMP[wTRole] + wMPAdd > wMaxMP)
+            {
+               gpGlobals->g.PlayerRoles.rgwMP[wTRole] = wMaxMP;
+            }
+            else
+            {
+               gpGlobals->g.PlayerRoles.rgwMP[wTRole] = (WORD)(gpGlobals->g.PlayerRoles.rgwMP[wTRole] + wMPAdd);
+            }
+            gpGlobals->rgPlayerStatus[wTRole][kStatusSleep] = 0;
+            gpGlobals->rgPlayerStatus[wTRole][kStatusConfused] = 0;
+            gpGlobals->rgPlayerStatus[wTRole][kStatusSilence] = 0;
+            g_SkillBattle.wPlayerWineBuffTurns[wTRole] = 3;
+         }
+         PAL_BattleUIShowText(L"酒神赐酿：全队气力真气回复，酒意豪气+25%！", 1600);
+      }
+      else if (skillId == kSkillXY_BuffHaste)
+      {
+         gpGlobals->rgPlayerStatus[wTargetRole][kStatusHaste] = 6;
+      }
+      else if (skillId == kSkillXY_BuffProtect || skillId == kSkillLE_BuffKingkong)
+      {
+         WORD wDef = PAL_GetPlayerDefense(wPlayerRole);
+         WORD wShieldAmt = (WORD)(wDef * 0.70f + 0.5f);
+         if (wShieldAmt < 40) wShieldAmt = 40;
+         gpGlobals->rgPlayerStatus[wTargetRole][kStatusProtect] = 5;
+         PAL_SkillGrantPlayerShield(wTargetRole, wShieldAmt, 4);
+      }
+      else if (skillId == kSkillXY_BuffBravery)
+      {
+         gpGlobals->rgPlayerStatus[wTargetRole][kStatusBravery] = 5;
+      }
+      else if (skillId == kSkillXY_BuffDual)
+      {
+         gpGlobals->rgPlayerStatus[wTargetRole][kStatusDualAttack] = 4;
+      }
+      else if (skillId == kSkillLE_BuffMengShe)
+      {
+         // Preserve Luck (FleeRate) so MengShe boosts Atk/Mag/Def/Dex but never Luck
+         WORD wOrigLuck = gpGlobals->g.PlayerRoles.rgwFleeRate[wPlayerRole];
+         if (wProxyObj != 0)
+         {
+            gpGlobals->g.rgObject[wProxyObj].magic.wScriptOnUse =
+               PAL_RunTriggerScript(gpGlobals->g.rgObject[wProxyObj].magic.wScriptOnUse, wPlayerRole);
+            if (g_fScriptSuccess)
+            {
+               gpGlobals->g.rgObject[wProxyObj].magic.wScriptOnSuccess =
+                  PAL_RunTriggerScript(gpGlobals->g.rgObject[wProxyObj].magic.wScriptOnSuccess, wPlayerRole);
+               if (g_fScriptSuccess)
+               {
+                  for (i = 0; i < 6; i++)
+                  {
+                     g_Battle.rgPlayer[wPlayerIndex].iColorShift = i * 2;
+                     PAL_BattleDelay(1, 0, TRUE);
+                  }
+                  VIDEO_BackupScreen(g_Battle.lpSceneBuf);
+                  PAL_LoadBattleSprites();
+                  g_Battle.rgPlayer[wPlayerIndex].iColorShift = 0;
+                  PAL_BattleMakeScene();
+                  PAL_BattleFadeScene();
+               }
+            }
+         }
+         else
+         {
+            gpGlobals->rgPlayerStatus[wPlayerRole][kStatusBravery] = 6;
+            gpGlobals->rgPlayerStatus[wPlayerRole][kStatusProtect] = 6;
+            gpGlobals->rgPlayerStatus[wPlayerRole][kStatusHaste] = 6;
+         }
+         gpGlobals->g.PlayerRoles.rgwFleeRate[wPlayerRole] = wOrigLuck;
+      }
+
+      PAL_BattleDisplayStatChange();
+      PAL_BattleShowPostMagicAnim();
+      PAL_BattleDelay(5, 0, TRUE);
+      return;
+   }
+
+   // --- Healing / Revive skills ---
+   if (def->tier == kSkillTierHeal)
+   {
+      WORD wMag = PAL_GetPlayerMagicStrength(wPlayerRole);
+      WORD wDef = PAL_GetPlayerDefense(wPlayerRole);
+      WORD wDex = PAL_GetPlayerDexterity(wPlayerRole);
+      WORD wLuck = PAL_GetPlayerFleeRate(wPlayerRole);
+
+      if (PAL_SkillVfxHasCustomDefAnim(skillId))
+      {
+         PAL_SkillVfxPlayDefAnim(skillId, wPlayerIndex, wProxyObj, def->fApplyToAll ? -1 : sTarget);
+      }
+      else
+      {
+         PAL_BattlePlaySafeRedesignedDefAnim(wPlayerIndex, wProxyObj, def->fApplyToAll ? -1 : sTarget);
+      }
+
+      for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+      {
+         WORD wTRole;
+         SKILLHEALRESULT hr;
+         WORD wCurHP, wMaxHP;
+
+         if (!def->fApplyToAll && i != sTarget)
+         {
+            continue;
+         }
+
+         wTRole = gpGlobals->rgParty[i].wPlayerRole;
+         wCurHP = gpGlobals->g.PlayerRoles.rgwHP[wTRole];
+         wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wTRole];
+
+         PAL_SkillCalcHealSkill(skillId, wMag, wDef, wDex, wLuck, wCurHP, wMaxHP, -1, &hr);
+
+         if (hr.fRevive)
+         {
+            if (wCurHP == 0)
+            {
+               gpGlobals->g.PlayerRoles.rgwHP[wTRole] = (WORD)((hr.iHealAmount > wMaxHP) ? wMaxHP : hr.iHealAmount);
+               if (hr.fGrantReviveProtect)
+               {
+                  gpGlobals->rgPlayerStatus[wTRole][kStatusProtect] = 2;
+               }
+            }
+         }
+         else if (wCurHP > 0)
+         {
+            INT iFinalHeal = PAL_EquipScaleHealReceived(wTRole, hr.iHealAmount);
+            DWORD dwNewHP = (DWORD)wCurHP + (DWORD)iFinalHeal;
+            gpGlobals->g.PlayerRoles.rgwHP[wTRole] = (WORD)((dwNewHP > wMaxHP) ? wMaxHP : dwNewHP);
+
+            if (hr.fCleanse)
+            {
+               gpGlobals->rgPlayerStatus[wTRole][kStatusSleep] = 0;
+               gpGlobals->rgPlayerStatus[wTRole][kStatusConfused] = 0;
+               gpGlobals->rgPlayerStatus[wTRole][kStatusSilence] = 0;
+#ifdef PAL_CLASSIC
+               gpGlobals->rgPlayerStatus[wTRole][kStatusParalyzed] = 0;
+#else
+               gpGlobals->rgPlayerStatus[wTRole][kStatusSlow] = 0;
+#endif
+               if (skillId == kSkillAN_HealLingxue || skillId == kSkillLE_HealYuanling || skillId == kSkillAN_HealYuanling)
+               {
+                  PAL_CurePoisonByLevel(wTRole, 3);
+               }
+            }
+
+            if (hr.iShieldAmount > 0)
+            {
+               PAL_SkillGrantPlayerShield(wTRole, (WORD)hr.iShieldAmount, 3);
+            }
+
+            if (hr.iRegenTurns > 0 && hr.iRegenPerTurn > 0)
+            {
+               g_SkillBattle.wPlayerRegenAmount[wTRole] = (WORD)hr.iRegenPerTurn;
+               g_SkillBattle.wPlayerRegenTurns[wTRole] = (WORD)hr.iRegenTurns;
+               g_SkillBattle.wPlayerRegenCasterLuck[wTRole] = wLuck;
+            }
+
+            if (hr.fGrantRandomBuff)
+            {
+               int pick = RandomLong(0, 2);
+               if (pick == 0) gpGlobals->rgPlayerStatus[wTRole][kStatusHaste] = 3;
+               else if (pick == 1) gpGlobals->rgPlayerStatus[wTRole][kStatusProtect] = 3;
+               else gpGlobals->rgPlayerStatus[wTRole][kStatusBravery] = 3;
+            }
+         }
+      }
+
+      PAL_BattleDisplayStatChange();
+      PAL_BattleShowPostMagicAnim();
+      PAL_BattleDelay(5, 0, TRUE);
+      return;
+   }
+
+   // --- Offensive skills (Single / All / Ultimate / Special) ---
+   {
+      WORD wAtk = PAL_GetPlayerAttackStrength(wPlayerRole);
+      WORD wMag = PAL_GetPlayerMagicStrength(wPlayerRole);
+      WORD wDef = PAL_GetPlayerDefense(wPlayerRole);
+      WORD wDex = PAL_GetPlayerDexterity(wPlayerRole);
+      WORD wLuck = PAL_GetPlayerFleeRate(wPlayerRole);
+      BOOL fBravery = (gpGlobals->rgPlayerStatus[wPlayerRole][kStatusBravery] > 0);
+      SKILLDAMAGERESULT probeRes;
+      WORD wProbeDef = 0;
+
+      // Determine hit count once (1 normally, 2 if Whip triggers skill dual-strike or SnakePhys dual-sword)
+      PAL_SkillCalcAttackSkill(skillId, wLevel, wAtk, wMag, wDef, wDex, wLuck, fBravery,
+         wProbeDef, 100, 100, NULL, 0, 1, kHolyNormal, PAL_BattleEnemyIsBoss(sTarget), -1, &probeRes);
+      hitCount = (probeRes.iDualHitCount > 1) ? probeRes.iDualHitCount : 1;
+
+      for (hit = 0; hit < hitCount; hit++)
+      {
+         SHORT sHitTarget = def->fApplyToAll ? -1 : sTarget;
+
+         if (!def->fApplyToAll)
+         {
+            if (sHitTarget < 0 || sHitTarget > g_Battle.wMaxEnemyIndex ||
+                g_Battle.rgEnemy[sHitTarget].wObjectID == 0 ||
+                (SHORT)g_Battle.rgEnemy[sHitTarget].e.wHealth <= 0)
+            {
+               sHitTarget = (SHORT)PAL_BattleSelectAutoTarget();
+               if (sHitTarget < 0)
+               {
+                  break;
+               }
+            }
+         }
+
+         PAL_BattleBackupStat();
+
+         {
+            BOOL fWeaponSkill = (def->tier != kSkillTierUltimate) &&
+               ((wPlayerRole == SKILL_ROLE_YUERU && def->school == kSchoolWhip) ||
+                (wPlayerRole == SKILL_ROLE_ANU && def->school == kSchoolMiaoBlade) ||
+                (wPlayerRole == SKILL_ROLE_LINGER && def->school == kSchoolSnakePhys));
+            WORD wAnimPlayerIdx = fWeaponSkill ? (WORD)-1 : wPlayerIndex;
+
+            if (fWeaponSkill && hit > 0 && g_Battle.lpSummonSprite == NULL &&
+                g_Battle.rgPlayer[wPlayerIndex].lpSprite != NULL)
+            {
+               WORD wMaxF = (WORD)PAL_SpriteGetNumFrames(g_Battle.rgPlayer[wPlayerIndex].lpSprite);
+               g_Battle.rgPlayer[wPlayerIndex].wCurrentFrame = (wMaxF > 8) ? 8 : ((wMaxF > 7) ? 7 : 0);
+               PAL_BattleDelay(1, 0, TRUE);
+               g_Battle.rgPlayer[wPlayerIndex].wCurrentFrame = (wMaxF > 9) ? 9 : ((wMaxF > 8) ? 8 : 0);
+               PAL_BattleDelay(1, 0, TRUE);
+            }
+
+            if (skillId == kSkillAN_PoisonSingle)
+            {
+               PAL_BattleShowAnuPoisonCloudAnim(wAnimPlayerIdx, wProxyObj, sHitTarget, 0);
+            }
+            else if (skillId == kSkillAN_PoisonAll)
+            {
+               PAL_BattleShowAnuPoisonCloudAnim(wAnimPlayerIdx, wProxyObj, -1, 1);
+            }
+            else if (skillId == kSkillAN_PoisonAllAdv)
+            {
+               PAL_BattleShowAnuPoisonCloudAnim(wAnimPlayerIdx, wProxyObj, -1, 3);
+            }
+            else if (skillId == kSkillAN_PoisonUlt)
+            {
+               PAL_SkillVfxBeginSummonIntro(kSkillAN_PoisonUlt, wPlayerIndex, wProxyObj);
+               PAL_BattleShowAnuPoisonCloudAnim(wAnimPlayerIdx, wProxyObj, -1, 2);
+            }
+            else if (skillId == kSkillAN_GuAllAdv)
+            {
+               PAL_BattleShowAnuSwarmAnim(wAnimPlayerIdx, wProxyObj, FALSE);
+            }
+            else if (skillId == kSkillAN_GuUlt)
+            {
+               PAL_SkillVfxBeginSummonIntro(kSkillAN_GuUlt, wPlayerIndex, wProxyObj);
+               PAL_BattleShowAnuSwarmAnim(wAnimPlayerIdx, wProxyObj, TRUE);
+            }
+            else if (PAL_SkillVfxHasCustomOffAnim(skillId))
+            {
+               PAL_SkillVfxPlayOffAnim(skillId, wAnimPlayerIdx, wProxyObj, sHitTarget);
+            }
+            else
+            {
+               PAL_BattlePlaySafeRedesignedOffAnim(wAnimPlayerIdx, wProxyObj, sHitTarget);
+            }
+         }
+
+         for (i = 0; i <= g_Battle.wMaxEnemyIndex; i++)
+         {
+            SKILLDAMAGERESULT res;
+            WORD wEnemyDef, wEnemyMaxHP, wEnemyHP;
+            HOLYRESISTTAG holyTag;
+            INT iFinalDmg;
+
+            if (!def->fApplyToAll && i != sHitTarget)
+            {
+               continue;
+            }
+            if (g_Battle.rgEnemy[i].wObjectID == 0 || (SHORT)g_Battle.rgEnemy[i].e.wHealth <= 0)
+            {
+               continue;
+            }
+
+            wEnemyDef = g_SkillBattle.fDummyBattle
+               ? 0
+               : (WORD)(g_Battle.rgEnemy[i].e.wDefense + (g_Battle.rgEnemy[i].e.wLevel + 6) * 4);
+            wEnemyHP = g_Battle.rgEnemy[i].e.wHealth;
+            wEnemyMaxHP = (g_SkillBattle.wEnemyMaxHP[i] > 0) ? g_SkillBattle.wEnemyMaxHP[i] : wEnemyHP;
+            holyTag = PAL_SkillGetEnemyHolyTag(g_Battle.rgEnemy[i].wObjectID);
+
+            PAL_SkillCalcAttackSkill(
+               skillId, wLevel, wAtk, wMag, wDef, wDex, wLuck, fBravery,
+               wEnemyDef, wEnemyHP, wEnemyMaxHP,
+               g_Battle.rgEnemy[i].e.wElemResistance,
+               g_Battle.rgEnemy[i].e.wPoisonResistance,
+               g_Battle.rgEnemy[i].e.wPhysicalResistance,
+               holyTag, PAL_BattleEnemyIsBoss(i), -1, &res);
+
+            iFinalDmg = res.iDamage;
+            if (def->dmgAttr == kDmgAttrPoison)
+            {
+               INT iDirect = res.iDamage - res.iExtraPercentDamage;
+               if (iDirect < 0) iDirect = 0;
+               iFinalDmg = PAL_SkillApplyPoisonGearBonus(
+                  iDirect, PAL_SkillGetRolePoisonDamageBonusPct(wPlayerRole)) + res.iExtraPercentDamage;
+            }
+            if (hit > 0 && def->school == kSchoolWhip)
+            {
+               // Second hit of Whip dual-strike deals 70% damage (SnakePhys hits symmetrically)
+               iFinalDmg = (INT)(iFinalDmg * 0.70f + 0.5f);
+               if (iFinalDmg < 1) iFinalDmg = 1;
+            }
+            iFinalDmg = PAL_SkillApplyWineBuffBonus(iFinalDmg, wPlayerRole);
+
+            g_Battle.rgEnemy[i].e.wHealth -= (SHORT)iFinalDmg;
+
+            if (res.fInflictSilence && res.iSilenceTurns > g_Battle.rgEnemy[i].rgwStatus[kStatusSilence])
+            {
+               g_Battle.rgEnemy[i].rgwStatus[kStatusSilence] = (WORD)res.iSilenceTurns;
+            }
+            if (res.fInflictSlow)
+            {
+               if (res.iSlowPct > g_SkillBattle.wEnemySlowPct[i])
+               {
+                  g_SkillBattle.wEnemySlowPct[i] = (WORD)res.iSlowPct;
+               }
+               g_SkillBattle.wEnemySlowTurns[i] = (WORD)res.iSlowTurns;
+#ifndef PAL_CLASSIC
+               if (g_Battle.rgEnemy[i].rgwStatus[kStatusSlow] < (WORD)res.iSlowTurns)
+               {
+                  g_Battle.rgEnemy[i].rgwStatus[kStatusSlow] = (WORD)res.iSlowTurns;
+               }
+#endif
+            }
+            if (res.fInflictConfuse && res.iConfuseTurns > g_Battle.rgEnemy[i].rgwStatus[kStatusConfused])
+            {
+               g_Battle.rgEnemy[i].rgwStatus[kStatusConfused] = (WORD)res.iConfuseTurns;
+            }
+            if (res.fInflictBleed)
+            {
+               if (res.iBleedDmgPerTurn > g_SkillBattle.wEnemyBleedDmg[i])
+               {
+                  g_SkillBattle.wEnemyBleedDmg[i] = (WORD)res.iBleedDmgPerTurn;
+               }
+               g_SkillBattle.wEnemyBleedTurns[i] = (WORD)res.iBleedTurns;
+            }
+
+            if (res.iShieldGranted > 0)
+            {
+               int p;
+               for (p = 0; p <= gpGlobals->wMaxPartyMemberIndex; p++)
+               {
+                  WORD wPRole = gpGlobals->rgParty[p].wPlayerRole;
+                  if (gpGlobals->g.PlayerRoles.rgwHP[wPRole] > 0)
+                  {
+                     PAL_SkillGrantPlayerShield(wPRole, (WORD)res.iShieldGranted, 3);
+                  }
+               }
+            }
+
+            if (res.fGrantCounterStance)
+            {
+               g_SkillBattle.wPlayerCounterTurns[wPlayerRole] = (WORD)res.iCounterTurns;
+            }
+         }
+
+         PAL_BattleDisplayStatChange();
+         PAL_BattleShowPostMagicAnim();
+         PAL_BattleDelay(4, 0, TRUE);
+      }
+
+      // Record proficiency and notify if any Advanced or Ultimate skill just unlocked!
+      {
+         SKILLID unlockedId = kSkillCount;
+         if (PAL_SkillRecordCastAndCheckUnlock(skillId, wLevel, &unlockedId))
+         {
+            WCHAR szMsg[128];
+            const SKILLDEF *uDef = PAL_SkillGetDef(unlockedId);
+            if (uDef != NULL && uDef->school == kSchoolFiveElem)
+            {
+               PAL_swprintf(szMsg, sizeof(szMsg) / sizeof(WCHAR), L"五行相通！领悟解锁：%ls等五系！",
+                  PAL_SkillGetDisplayName(unlockedId, wLevel));
+            }
+            else
+            {
+               PAL_swprintf(szMsg, sizeof(szMsg) / sizeof(WCHAR), L"领悟解锁：%ls！",
+                  PAL_SkillGetDisplayName(unlockedId, wLevel));
+            }
+            PAL_BattleUIShowText(szMsg, 2200);
+         }
+      }
+   }
+
+   PAL_BattleCheckHidingEffect();
+   PAL_SkillGrantHiddenStatExp(skillId, wPlayerRole);
+}
+
 VOID
 PAL_BattlePlayerPerformAction(
    WORD         wPlayerIndex
@@ -3599,7 +5205,7 @@ PAL_BattlePlayerPerformAction(
    int      i, j, t;
    WORD     str, def, res, wObject, wMagicNum;
    BOOL     fCritical;
-   WORD     rgwCoopPos[3][2] = {{208, 157}, {234, 170}, {260, 183}};
+   WORD     rgwCoopPos[4][2] = {{208, 157}, {234, 170}, {260, 183}, {182, 144}};
 #ifndef PAL_CLASSIC
    BOOL     fPoisoned, fCheckPoison;
 #endif
@@ -3903,6 +5509,7 @@ PAL_BattlePlayerPerformAction(
                }
 
                t++;
+               if (t >= 4) t = 3;
 
 #ifdef PAL_CLASSIC
                if( g_Battle.coopContributors[j] == FALSE )
@@ -4089,6 +5696,7 @@ PAL_BattlePlayerPerformAction(
                }
 
                t++;
+               if (t >= 4) t = 3;
 
                x = PAL_X(g_Battle.rgPlayer[j].posOriginal) * i;
                y = PAL_Y(g_Battle.rgPlayer[j].posOriginal) * i;
@@ -4113,6 +5721,12 @@ PAL_BattlePlayerPerformAction(
          break;
 #endif
       g_Battle.rgPlayer[wPlayerIndex].fDefending = TRUE;
+      if (PAL_SkillRedesignEnabled() && PAL_SkillIsRedesignedRole(wPlayerRole))
+      {
+         // Defend restores +45 SP, +10% MaxMP, and grants a Defense-based guard shield
+         PAL_SkillOnPlayerDefend(wPlayerRole);
+         PAL_BattleDisplayStatChange();
+      }
       gpGlobals->Exp.rgDefenseExp[wPlayerRole].wCount += 2;
       break;
 
@@ -4140,7 +5754,8 @@ PAL_BattlePlayerPerformAction(
          def = 0;
       }
 
-      if (str >= RandomLong(0, def) && !g_Battle.fIsBoss)
+      if ((PAL_SkillRedesignEnabled() && g_SkillBattle.fDummyBattle) ||
+          (str >= RandomLong(0, def) && !g_Battle.fIsBoss))
       {
          //
          // Successful escape
@@ -4177,6 +5792,11 @@ PAL_BattlePlayerPerformAction(
          break;
 #endif
       wObject = g_Battle.rgPlayer[wPlayerIndex].action.wActionID;
+      if (PAL_SkillRedesignEnabled() && PAL_SkillIsExtObjectID(wObject))
+      {
+         PAL_BattlePerformRedesignedSkill(wPlayerIndex, wPlayerRole, wObject, sTarget);
+         break;
+      }
       wMagicNum = gpGlobals->g.rgObject[wObject].magic.wMagicNumber;
 
       sTarget = FIGHT_DetectMagicTargetChange(wMagicNum, sTarget);
@@ -4385,18 +6005,28 @@ PAL_BattlePlayerPerformAction(
       PAL_BattleShowPlayerUseItemAnim(wPlayerIndex, wObject, sTarget);
 
       //
-      // Run the script
+      // Run the redesigned item handler or fallback to vanilla script
       //
-      gpGlobals->g.rgObject[wObject].item.wScriptOnUse =
-         PAL_RunTriggerScript(gpGlobals->g.rgObject[wObject].item.wScriptOnUse,
-            (sTarget == -1) ? 0xFFFF : gpGlobals->rgParty[sTarget].wPlayerRole);
-
-      //
-      // Remove the item if the item is consuming
-      //
-      if (gpGlobals->g.rgObject[wObject].item.wFlags & kItemFlagConsuming)
       {
-         PAL_AddItemToInventory(wObject, -1);
+         BOOL fConsumed = FALSE;
+         if (PAL_ItemTryUseInBattle(wObject, wPlayerIndex, sTarget, &fConsumed))
+         {
+            if (fConsumed)
+            {
+               PAL_AddItemToInventory(wObject, -1);
+            }
+         }
+         else
+         {
+            gpGlobals->g.rgObject[wObject].item.wScriptOnUse =
+               PAL_RunTriggerScript(gpGlobals->g.rgObject[wObject].item.wScriptOnUse,
+                  (sTarget == -1) ? 0xFFFF : gpGlobals->rgParty[sTarget].wPlayerRole);
+
+            if (gpGlobals->g.rgObject[wObject].item.wFlags & kItemFlagConsuming)
+            {
+               PAL_AddItemToInventory(wObject, -1);
+            }
+         }
       }
 
       PAL_BattleCheckHidingEffect();
@@ -4468,6 +6098,46 @@ PAL_BattlePlayerPerformAction(
          if (PAL_BattleDisplayStatChange())
          {
             PAL_BattleDelay(6, 0, TRUE);
+         }
+      }
+   }
+
+   if (PAL_SkillRedesignEnabled() && g_Battle.BattleResult == kBattleResultOnGoing)
+   {
+      INT iRegenHeal = 0;
+      BOOL fRegenCrit = FALSE;
+      WORD wGourdHP = 0, wGourdMP = 0, wGourdSP = 0;
+      PAL_ItemTickPlayerTurnEnd(wPlayerRole);
+      PAL_SkillTickPlayerTurnEnd(wPlayerRole, &iRegenHeal, &fRegenCrit);
+      if (iRegenHeal > 0 && gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] > 0)
+      {
+         WORD wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wPlayerRole];
+         INT iFinalRegen = PAL_EquipScaleHealReceived(wPlayerRole, iRegenHeal);
+         DWORD dwNewHP = (DWORD)gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] + (DWORD)iFinalRegen;
+         PAL_BattleBackupStat();
+         gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] = (WORD)((dwNewHP > wMaxHP) ? wMaxHP : dwNewHP);
+         if (PAL_BattleDisplayStatChange())
+         {
+            PAL_BattleDelay(4, 0, TRUE);
+         }
+      }
+      if (gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] > 0)
+      {
+         PAL_EquipCalcGourdTurnRegen(wPlayerRole, &wGourdHP, &wGourdMP, &wGourdSP);
+         if (wGourdHP > 0 || wGourdMP > 0 || wGourdSP > 0)
+         {
+            WORD wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wPlayerRole];
+            WORD wMaxMP = gpGlobals->g.PlayerRoles.rgwMaxMP[wPlayerRole];
+            DWORD dwNewHP = (DWORD)gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] + (DWORD)wGourdHP;
+            DWORD dwNewMP = (DWORD)gpGlobals->g.PlayerRoles.rgwMP[wPlayerRole] + (DWORD)wGourdMP;
+            PAL_BattleBackupStat();
+            gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] = (WORD)((dwNewHP > wMaxHP) ? wMaxHP : dwNewHP);
+            gpGlobals->g.PlayerRoles.rgwMP[wPlayerRole] = (WORD)((dwNewMP > wMaxMP) ? wMaxMP : dwNewMP);
+            PAL_SkillRestorePlayerSP(wPlayerRole, wGourdSP);
+            if (PAL_BattleDisplayStatChange())
+            {
+               PAL_BattleDelay(4, 0, TRUE);
+            }
          }
       }
    }
@@ -4577,7 +6247,43 @@ PAL_BattleEnemyPerformAction(
 
    sTarget = PAL_BattleEnemySelectTargetIndex();
    wPlayerRole = gpGlobals->rgParty[sTarget].wPlayerRole;
+   if (PAL_SkillRedesignEnabled() && !g_SkillBattle.fDummyBattle &&
+       g_SkillBattle.fLingerSnakeForm &&
+       g_SkillBattle.wPlayerCounterTurns[SKILL_ROLE_LINGER] > 0 &&
+       wPlayerRole != SKILL_ROLE_LINGER &&
+       gpGlobals->g.PlayerRoles.rgwHP[SKILL_ROLE_LINGER] > 0 &&
+       gpGlobals->rgPlayerStatus[SKILL_ROLE_LINGER][kStatusSleep] == 0 &&
+       gpGlobals->rgPlayerStatus[SKILL_ROLE_LINGER][kStatusConfused] == 0 &&
+#ifdef PAL_CLASSIC
+       gpGlobals->rgPlayerStatus[SKILL_ROLE_LINGER][kStatusParalyzed] == 0)
+#else
+       gpGlobals->rgPlayerStatus[SKILL_ROLE_LINGER][kStatusSlow] == 0)
+#endif
+   {
+      for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
+      {
+         if (gpGlobals->rgParty[i].wPlayerRole == SKILL_ROLE_LINGER)
+         {
+            if (PAL_SkillRollLingerTaunt(PAL_GetPlayerDexterity(SKILL_ROLE_LINGER), -1))
+            {
+               sTarget = (SHORT)i;
+               wPlayerRole = SKILL_ROLE_LINGER;
+            }
+            break;
+         }
+      }
+   }
    wMagic = g_Battle.rgEnemy[wEnemyIndex].e.wMagic;
+   if (PAL_StoryRedesignEnabled() && g_StoryBattle.iActiveHall >= 0)
+   {
+      wMagic = PAL_StorySelectHallEnemyMagic(wEnemyIndex, wMagic);
+   }
+
+   if (PAL_SkillRedesignEnabled() && g_SkillBattle.fDummyBattle)
+   {
+      // Test dummy has 0 attack and performs no offensive action
+      goto end;
+   }
 
    if (g_Battle.rgEnemy[wEnemyIndex].rgwStatus[kStatusSleep] > 0 ||
       g_Battle.rgEnemy[wEnemyIndex].rgwStatus[kStatusParalyzed] > 0 ||
@@ -4802,6 +6508,34 @@ PAL_BattleEnemyPerformAction(
                   ((gpGlobals->rgPlayerStatus[w][kStatusProtect] > 0) ? 2 : 1)) +
                   (rgfMagAutoDefend[i] ? 1 : 0);
 
+               if (PAL_SkillRedesignEnabled() && sDamage > 0 &&
+                   gpGlobals->rgPlayerStatus[w][kStatusDualAttack] > 0 &&
+                   gpGlobals->rgPlayerStatus[w][kStatusSleep] == 0 &&
+                   gpGlobals->rgPlayerStatus[w][kStatusConfused] == 0 &&
+#ifdef PAL_CLASSIC
+                   gpGlobals->rgPlayerStatus[w][kStatusParalyzed] == 0 &&
+#else
+                   gpGlobals->rgPlayerStatus[w][kStatusSlow] == 0 &&
+#endif
+                   PAL_SkillRollDrunkEvade(PAL_GetPlayerDexterity(w), TRUE, -1))
+               {
+                  sDamage = 0;
+                  g_Battle.rgPlayer[i].wCurrentFrame = 3;
+               }
+
+               if (PAL_SkillRedesignEnabled() && sDamage > 0)
+               {
+                  sDamage = (SHORT)PAL_EquipApplyIncomingMagicMod(w, sDamage, g_Battle.rgEnemy[wEnemyIndex].wObjectID);
+                  sDamage = (SHORT)PAL_SkillAbsorbPlayerShield(w, (WORD)sDamage);
+               }
+
+               if (PAL_SkillRedesignEnabled() && sDamage > 0)
+               {
+                  INT iAdj = (INT)sDamage;
+                  PAL_EquipTryQinglongSurvive(w, gpGlobals->g.PlayerRoles.rgwHP[w], &iAdj);
+                  sDamage = (SHORT)iAdj;
+               }
+
                if (sDamage > gpGlobals->g.PlayerRoles.rgwHP[w])
                {
                   sDamage = gpGlobals->g.PlayerRoles.rgwHP[w];
@@ -4836,6 +6570,42 @@ PAL_BattleEnemyPerformAction(
             sDamage /= ((g_Battle.rgPlayer[sTarget].fDefending ? 2 : 1) *
                ((gpGlobals->rgPlayerStatus[wPlayerRole][kStatusProtect] > 0) ? 2 : 1)) +
                (fAutoDefend ? 1 : 0);
+
+            if (PAL_SkillRedesignEnabled() && sDamage > 0 &&
+                gpGlobals->rgPlayerStatus[wPlayerRole][kStatusDualAttack] > 0 &&
+                gpGlobals->rgPlayerStatus[wPlayerRole][kStatusSleep] == 0 &&
+                gpGlobals->rgPlayerStatus[wPlayerRole][kStatusConfused] == 0 &&
+#ifdef PAL_CLASSIC
+                gpGlobals->rgPlayerStatus[wPlayerRole][kStatusParalyzed] == 0 &&
+#else
+                gpGlobals->rgPlayerStatus[wPlayerRole][kStatusSlow] == 0 &&
+#endif
+                PAL_SkillRollDrunkEvade(PAL_GetPlayerDexterity(wPlayerRole), TRUE, -1))
+            {
+               sDamage = 0;
+               g_Battle.rgPlayer[sTarget].wCurrentFrame = 3;
+            }
+
+            if (PAL_SkillRedesignEnabled() && sDamage > 0)
+            {
+               INT iMagicRefl = PAL_EquipCalcQiankunReflect(wPlayerRole, sDamage, -1);
+               if (iMagicRefl > 0 && (SHORT)g_Battle.rgEnemy[wEnemyIndex].e.wHealth > 0)
+               {
+                  g_Battle.rgEnemy[wEnemyIndex].e.wHealth =
+                     ((SHORT)g_Battle.rgEnemy[wEnemyIndex].e.wHealth > iMagicRefl)
+                        ? (WORD)(g_Battle.rgEnemy[wEnemyIndex].e.wHealth - iMagicRefl)
+                        : 0;
+               }
+               sDamage = (SHORT)PAL_EquipApplyIncomingMagicMod(wPlayerRole, sDamage, g_Battle.rgEnemy[wEnemyIndex].wObjectID);
+               sDamage = (SHORT)PAL_SkillAbsorbPlayerShield(wPlayerRole, (WORD)sDamage);
+            }
+
+            if (PAL_SkillRedesignEnabled() && sDamage > 0)
+            {
+               INT iAdj = (INT)sDamage;
+               PAL_EquipTryQinglongSurvive(wPlayerRole, gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole], &iAdj);
+               sDamage = (SHORT)iAdj;
+            }
 
             if (sDamage > gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole])
             {
@@ -4933,9 +6703,23 @@ PAL_BattleEnemyPerformAction(
       else
       AUDIO_PlaySound(g_Battle.rgEnemy[wEnemyIndex].e.wAttackSound);
 
+      BOOL fJingangCover = FALSE;
       iCoverIndex = -1;
 
       fAutoDefend = (RandomLong(0, 16) >= 10);
+
+      if (PAL_SkillRedesignEnabled() && !fAutoDefend &&
+          gpGlobals->rgPlayerStatus[wPlayerRole][kStatusDualAttack] > 0 &&
+          PAL_SkillRollDrunkEvade(PAL_GetPlayerDexterity(wPlayerRole), FALSE, -1))
+      {
+         fAutoDefend = TRUE;
+      }
+
+      if (PAL_SkillRedesignEnabled() && !fAutoDefend &&
+          PAL_EquipRollNightCloakEvade(wPlayerRole, -1))
+      {
+         fAutoDefend = TRUE;
+      }
 
       //
       // Check if the inflictor should be protected
@@ -4965,6 +6749,17 @@ PAL_BattleEnemyPerformAction(
             {
                iCoverIndex = -1;
             }
+         }
+      }
+
+      // [261] 金罡珠: when an ally is dying and hit by a physical attack (not evaded), wearer steps in to tank (-35% dmg)
+      if (PAL_SkillRedesignEnabled() && !fAutoDefend && iCoverIndex == -1)
+      {
+         INT iJG = PAL_EquipFindJingangCoverPartyIndex(wPlayerRole);
+         if (iJG >= 0)
+         {
+            iCoverIndex = iJG;
+            fJingangCover = TRUE;
          }
       }
 
@@ -5049,88 +6844,130 @@ PAL_BattleEnemyPerformAction(
          }
       }
 
-      if (!fAutoDefend)
       {
-         g_Battle.rgPlayer[sTarget].wCurrentFrame = 4;
+         WORD wHitRole = (fJingangCover && iCoverIndex != -1)
+            ? gpGlobals->rgParty[iCoverIndex].wPlayerRole
+            : wPlayerRole;
+         SHORT iHitPartyIdx = (fJingangCover && iCoverIndex != -1)
+            ? (SHORT)iCoverIndex
+            : sTarget;
 
-         sDamage = PAL_CalcPhysicalAttackDamage(str + RandomLong(0, 2), def, 2);
-         sDamage += RandomLong(0, 1);
-
-         if (gpGlobals->rgPlayerStatus[wPlayerRole][kStatusProtect])
+         if (!fAutoDefend)
          {
-            sDamage /= 2;
-         }
+            INT iHitDef = (fJingangCover && iCoverIndex != -1)
+               ? (INT)PAL_GetPlayerDefense(wHitRole)
+               : def;
 
-         if ((SHORT)gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] < sDamage)
-         {
-            sDamage = gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole];
-         }
+            if (!fJingangCover)
+            {
+               g_Battle.rgPlayer[sTarget].wCurrentFrame = 4;
+            }
 
-         if (sDamage <= 0)
-         {
-            sDamage = 1;
-         }
+            sDamage = PAL_CalcPhysicalAttackDamage(str + RandomLong(0, 2), iHitDef, 2);
+            sDamage += RandomLong(0, 1);
+
+            if (gpGlobals->rgPlayerStatus[wHitRole][kStatusProtect])
+            {
+               sDamage /= 2;
+            }
+
+            if (PAL_SkillRedesignEnabled() && sDamage > 0)
+            {
+               sDamage = (SHORT)PAL_EquipApplyIncomingPhysMod(
+                  wHitRole, sDamage, g_Battle.rgEnemy[wEnemyIndex].wObjectID, fJingangCover);
+            }
+
+            if (PAL_SkillRedesignEnabled() && sDamage > 0)
+            {
+               INT iThorns = PAL_EquipCalcGhostThornsDamage(wHitRole, sDamage);
+               if (iThorns > 0 && (SHORT)g_Battle.rgEnemy[wEnemyIndex].e.wHealth > 0)
+               {
+                  g_Battle.rgEnemy[wEnemyIndex].e.wHealth =
+                     ((SHORT)g_Battle.rgEnemy[wEnemyIndex].e.wHealth > iThorns)
+                        ? (WORD)(g_Battle.rgEnemy[wEnemyIndex].e.wHealth - iThorns)
+                        : 0;
+               }
+               sDamage = (SHORT)PAL_SkillAbsorbPlayerShield(wHitRole, (WORD)sDamage);
+            }
+
+            if (PAL_SkillRedesignEnabled() && sDamage > 0)
+            {
+               INT iAdj = (INT)sDamage;
+               PAL_EquipTryQinglongSurvive(wHitRole, gpGlobals->g.PlayerRoles.rgwHP[wHitRole], &iAdj);
+               sDamage = (SHORT)iAdj;
+            }
+
+            if ((SHORT)gpGlobals->g.PlayerRoles.rgwHP[wHitRole] < sDamage)
+            {
+               sDamage = gpGlobals->g.PlayerRoles.rgwHP[wHitRole];
+            }
+
+            if (sDamage <= 0 && !PAL_SkillRedesignEnabled())
+            {
+               sDamage = 1;
+            }
 
 #ifndef INVINCIBLE
-         gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] -= sDamage;
+            gpGlobals->g.PlayerRoles.rgwHP[wHitRole] -= sDamage;
 #endif
 
-         PAL_BattleDisplayStatChange();
+            PAL_BattleDisplayStatChange();
 
-         g_Battle.rgPlayer[sTarget].iColorShift = 6;
+            g_Battle.rgPlayer[iHitPartyIdx].iColorShift = 6;
+         }
+         if (!gConfig.fIsWIN95 || iSound != 0)
+         {
+            AUDIO_PlaySound(iSound);
+         }
+         PAL_BattleDelay(1, 0, FALSE);
+
+         g_Battle.rgPlayer[iHitPartyIdx].iColorShift = 0;
+
+         if (iCoverIndex != -1)
+         {
+            g_Battle.rgEnemy[wEnemyIndex].pos =
+               PAL_XY(PAL_X(g_Battle.rgEnemy[wEnemyIndex].pos) - 10,
+                      PAL_Y(g_Battle.rgEnemy[wEnemyIndex].pos) - 8);
+            g_Battle.rgPlayer[iCoverIndex].pos =
+               PAL_XY(PAL_X(g_Battle.rgPlayer[iCoverIndex].pos) + 4,
+                      PAL_Y(g_Battle.rgPlayer[iCoverIndex].pos) + 2);
+         }
+         else
+         {
+            g_Battle.rgPlayer[sTarget].pos =
+               PAL_XY(PAL_X(g_Battle.rgPlayer[sTarget].pos) + 8,
+                      PAL_Y(g_Battle.rgPlayer[sTarget].pos) + 4);
+         }
+
+         PAL_BattleDelay(1, 0, FALSE);
+
+         if (gpGlobals->g.PlayerRoles.rgwHP[wHitRole] == 0)
+         {
+            AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwDeathSound[wHitRole]);
+            wFrameBak = 2;
+         }
+         else if (PAL_IsPlayerDying(wHitRole))
+         {
+            wFrameBak = 1;
+         }
+
+         if (iCoverIndex == -1)
+         {
+            g_Battle.rgPlayer[sTarget].pos =
+               PAL_XY(PAL_X(g_Battle.rgPlayer[sTarget].pos) + 2,
+                      PAL_Y(g_Battle.rgPlayer[sTarget].pos) + 1);
+         }
+
+         PAL_BattleDelay(3, 0, FALSE);
+
+         g_Battle.rgEnemy[wEnemyIndex].pos = g_Battle.rgEnemy[wEnemyIndex].posOriginal;
+         g_Battle.rgEnemy[wEnemyIndex].wCurrentFrame = 0;
+
+         PAL_BattleDelay(1, 0, FALSE);
+
+         g_Battle.rgPlayer[iHitPartyIdx].wCurrentFrame = wFrameBak;
+         PAL_BattleDelay(1, 0, TRUE);
       }
-	  if (!gConfig.fIsWIN95 || iSound != 0)
-      {
-         AUDIO_PlaySound(iSound);
-      }
-      PAL_BattleDelay(1, 0, FALSE);
-
-      g_Battle.rgPlayer[sTarget].iColorShift = 0;
-
-      if (iCoverIndex != -1)
-      {
-         g_Battle.rgEnemy[wEnemyIndex].pos =
-            PAL_XY(PAL_X(g_Battle.rgEnemy[wEnemyIndex].pos) - 10,
-                   PAL_Y(g_Battle.rgEnemy[wEnemyIndex].pos) - 8);
-         g_Battle.rgPlayer[iCoverIndex].pos =
-            PAL_XY(PAL_X(g_Battle.rgPlayer[iCoverIndex].pos) + 4,
-                   PAL_Y(g_Battle.rgPlayer[iCoverIndex].pos) + 2);
-      }
-      else
-      {
-         g_Battle.rgPlayer[sTarget].pos =
-            PAL_XY(PAL_X(g_Battle.rgPlayer[sTarget].pos) + 8,
-                   PAL_Y(g_Battle.rgPlayer[sTarget].pos) + 4);
-      }
-
-      PAL_BattleDelay(1, 0, FALSE);
-
-      if (gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] == 0)
-      {
-         AUDIO_PlaySound(gpGlobals->g.PlayerRoles.rgwDeathSound[wPlayerRole]);
-         wFrameBak = 2;
-      }
-      else if (PAL_IsPlayerDying(wPlayerRole))
-      {
-         wFrameBak = 1;
-      }
-
-      if (iCoverIndex == -1)
-      {
-         g_Battle.rgPlayer[sTarget].pos =
-            PAL_XY(PAL_X(g_Battle.rgPlayer[sTarget].pos) + 2,
-                   PAL_Y(g_Battle.rgPlayer[sTarget].pos) + 1);
-      }
-
-      PAL_BattleDelay(3, 0, FALSE);
-
-      g_Battle.rgEnemy[wEnemyIndex].pos = g_Battle.rgEnemy[wEnemyIndex].posOriginal;
-      g_Battle.rgEnemy[wEnemyIndex].wCurrentFrame = 0;
-
-      PAL_BattleDelay(1, 0, FALSE);
-
-      g_Battle.rgPlayer[sTarget].wCurrentFrame = wFrameBak;
-      PAL_BattleDelay(1, 0, TRUE);
 
       PAL_BattleDelay(4, 0, TRUE);
 
@@ -5146,6 +6983,57 @@ PAL_BattleEnemyPerformAction(
       }
 
       PAL_BattlePostActionCheck(TRUE);
+
+      // Zhao Ling'er Snake Physics counter-attack check
+      if (PAL_SkillRedesignEnabled() &&
+          gpGlobals->g.PlayerRoles.rgwHP[wPlayerRole] > 0 &&
+          g_Battle.rgEnemy[wEnemyIndex].wObjectID != 0 &&
+          (SHORT)g_Battle.rgEnemy[wEnemyIndex].e.wHealth > 0 &&
+          PAL_SkillRollPlayerCounter(wPlayerRole, PAL_GetPlayerDexterity(wPlayerRole), -1))
+      {
+         SKILLDAMAGERESULT ctrRes;
+         WORD wLv = gpGlobals->g.PlayerRoles.rgwLevel[wPlayerRole];
+         WORD wEDef = (WORD)(g_Battle.rgEnemy[wEnemyIndex].e.wDefense + (g_Battle.rgEnemy[wEnemyIndex].e.wLevel + 6) * 4);
+         WORD wEHP = g_Battle.rgEnemy[wEnemyIndex].e.wHealth;
+         WORD wEMaxHP = (g_SkillBattle.wEnemyMaxHP[wEnemyIndex] > 0) ? g_SkillBattle.wEnemyMaxHP[wEnemyIndex] : wEHP;
+         BOOL fAdvSnake = PAL_SkillIsUnlocked(kSkillLE_SnakeSingleAdv, (wLv > 0 ? wLv : 1)) &&
+                          PAL_SkillCheckProfPrereqs(kSkillLE_SnakeSingleAdv);
+         SKILLID ctrSkill = fAdvSnake ? kSkillLE_SnakeSingleAdv : kSkillLE_SnakeSingle;
+         // Snake skills now split damage across 2 hits (~50% per hit), so scale single counter hit to keep 60%/80% total power
+         FLOAT flCtrMult = fAdvSnake ? 1.20f : 1.60f;
+         INT iCtrDmg;
+
+         PAL_BattleBackupStat();
+         PAL_SkillCalcAttackSkill(
+            ctrSkill, (wLv > 0 ? wLv : 1),
+            PAL_GetPlayerAttackStrength(wPlayerRole),
+            PAL_GetPlayerMagicStrength(wPlayerRole),
+            PAL_GetPlayerDefense(wPlayerRole),
+            PAL_GetPlayerDexterity(wPlayerRole),
+            PAL_GetPlayerFleeRate(wPlayerRole),
+            (gpGlobals->rgPlayerStatus[wPlayerRole][kStatusBravery] > 0),
+            wEDef, wEHP, wEMaxHP,
+            g_Battle.rgEnemy[wEnemyIndex].e.wElemResistance,
+            g_Battle.rgEnemy[wEnemyIndex].e.wPoisonResistance,
+            g_Battle.rgEnemy[wEnemyIndex].e.wPhysicalResistance,
+            kHolyNormal, PAL_BattleEnemyIsBoss(wEnemyIndex), -1, &ctrRes);
+
+         iCtrDmg = (INT)(ctrRes.iDamage * flCtrMult + 0.5f);
+         iCtrDmg = PAL_SkillApplyWineBuffBonus(iCtrDmg, wPlayerRole);
+         if (iCtrDmg < 1) iCtrDmg = 1;
+         g_Battle.rgEnemy[wEnemyIndex].e.wHealth -= (SHORT)iCtrDmg;
+
+         if (g_Battle.rgEnemy[wEnemyIndex].lpSprite != NULL)
+         {
+            SHORT sOldTarget = g_Battle.rgPlayer[sTarget].action.sTarget;
+            g_Battle.rgPlayer[sTarget].action.sTarget = (SHORT)wEnemyIndex;
+            PAL_BattleShowPlayerAttackAnim((WORD)sTarget, FALSE);
+            g_Battle.rgPlayer[sTarget].action.sTarget = sOldTarget;
+         }
+         PAL_BattleDisplayStatChange();
+         PAL_BattleDelay(4, 0, TRUE);
+         PAL_BattlePostActionCheck(FALSE);
+      }
    }
 
 end:
@@ -5166,6 +7054,17 @@ end:
          }
       }
 
+      if (PAL_SkillRedesignEnabled() && g_Battle.rgEnemy[wEnemyIndex].wObjectID != 0 &&
+          (SHORT)g_Battle.rgEnemy[wEnemyIndex].e.wHealth > 0)
+      {
+         INT iBleedDmg = 0;
+         PAL_SkillTickEnemyTurnEnd(wEnemyIndex, &iBleedDmg);
+         if (iBleedDmg > 0)
+         {
+            g_Battle.rgEnemy[wEnemyIndex].e.wHealth -= (SHORT)iBleedDmg;
+         }
+      }
+
       if (PAL_BattleDisplayStatChange())
       {
          PAL_BattleDelay(6, 0, FALSE);
@@ -5173,6 +7072,18 @@ end:
    }
 
    PAL_BattlePostActionCheck(FALSE);
+
+   if (PAL_SkillRedesignEnabled() && g_SkillBattle.fDummyBattle &&
+       g_Battle.rgEnemy[wEnemyIndex].wObjectID != 0 &&
+       g_Battle.rgEnemy[wEnemyIndex].e.wHealth < 30000)
+   {
+      PAL_BattleBackupStat();
+      g_Battle.rgEnemy[wEnemyIndex].e.wHealth = 30000;
+      if (PAL_BattleDisplayStatChange())
+      {
+         PAL_BattleDelay(5, 0, FALSE);
+      }
+   }
 
    //
    // Update statuses
@@ -5250,8 +7161,20 @@ PAL_BattleStealFromEnemy(
    PAL_BattleUpdateFighters();
    PAL_BattleDelay(1, 0, TRUE);
 
-   if (g_Battle.rgEnemy[wTarget].e.nStealItem > 0 &&
-      (RandomLong(0, 10) <= wStealRate || wStealRate == 0))
+   {
+      BOOL fStealSuccess = FALSE;
+      if (PAL_SkillRedesignEnabled())
+      {
+         WORD wThiefRole = gpGlobals->rgParty[iPlayerIndex].wPlayerRole;
+         INT iPct = PAL_ItemCalcStealChancePct(wThiefRole, g_Battle.rgEnemy[wTarget].e.wStealItem);
+         fStealSuccess = (g_Battle.rgEnemy[wTarget].e.nStealItem > 0 && RandomLong(1, 100) <= iPct);
+      }
+      else
+      {
+         fStealSuccess = (g_Battle.rgEnemy[wTarget].e.nStealItem > 0 &&
+            (RandomLong(0, 10) <= wStealRate || wStealRate == 0));
+      }
+      if (fStealSuccess)
    {
       if (g_Battle.rgEnemy[wTarget].e.wStealItem == 0)
       {
@@ -5293,6 +7216,7 @@ PAL_BattleStealFromEnemy(
 #else
          PAL_BattleUIShowText(s, 800);
 #endif
+      }
       }
    }
 }

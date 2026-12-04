@@ -45,6 +45,7 @@ static SDL_Joystick     *g_pJoy = NULL;
 #endif
 
 BOOL                     g_fUseJoystick = TRUE;
+static INT               g_iFastForwardOverride = -1;
 
 static void _default_init_filter() {}
 static int _default_input_event_filter(const SDL_Event *event, volatile PALINPUTSTATE *state) { return 0; }
@@ -87,7 +88,8 @@ static const int g_KeyMap[][2] = {
    { SDLK_w,         kKeyThrowItem },
    { SDLK_q,         kKeyFlee },
    { SDLK_f,         kKeyForce },
-   { SDLK_s,         kKeyStatus }
+   { SDLK_s,         kKeyStatus },
+   { SDLK_TAB,       kKeyInspect }
 };
 
 #if PAL_HAS_JOYSTICKS
@@ -317,9 +319,32 @@ PAL_UpdateKeyboardState(
    for (i = 0; i < sizeof(g_KeyMap) / sizeof(g_KeyMap[0]); i++)
    {
 #if SDL_VERSION_ATLEAST(3,0,0)
-      if (keyState[SDL_GetScancodeFromKey(g_KeyMap[i][0], &mod)])
+      BOOL fPressed = keyState[SDL_GetScancodeFromKey(g_KeyMap[i][0], &mod)] ? TRUE : FALSE;
+      if (fPressed && g_KeyMap[i][0] == SDLK_TAB &&
+          (keyState[SDL_SCANCODE_LALT] || keyState[SDL_SCANCODE_RALT] ||
+           keyState[SDL_SCANCODE_LGUI] || keyState[SDL_SCANCODE_RGUI]))
+      {
+         fPressed = FALSE;
+      }
+      if (fPressed)
 #else
-      if (keyState[SDL_GetScancodeFromKey(g_KeyMap[i][0])])
+      BOOL fPressed = keyState[SDL_GetScancodeFromKey(g_KeyMap[i][0])] ? TRUE : FALSE;
+#if SDL_VERSION_ATLEAST(2,0,0)
+      if (fPressed && g_KeyMap[i][0] == SDLK_TAB &&
+          (keyState[SDL_SCANCODE_LALT] || keyState[SDL_SCANCODE_RALT] ||
+           keyState[SDL_SCANCODE_LGUI] || keyState[SDL_SCANCODE_RGUI]))
+      {
+         fPressed = FALSE;
+      }
+#else
+      if (fPressed && g_KeyMap[i][0] == SDLK_TAB &&
+          (keyState[SDLK_LALT] || keyState[SDLK_RALT] ||
+           keyState[SDLK_LSUPER] || keyState[SDLK_RSUPER]))
+      {
+         fPressed = FALSE;
+      }
+#endif
+      if (fPressed)
 #endif
       {
          if (dwCurrentTime > rgdwKeyLastTime[i])
@@ -410,6 +435,28 @@ PAL_KeyboardEventFilter(
       else if (lpEvent->key.keysym.sym == SDLK_p)
       {
          VIDEO_SaveScreenshot();
+      }
+      else if (lpEvent->key.keysym.sym == SDLK_m
+#if SDL_VERSION_ATLEAST(3,0,0)
+         && !lpEvent3->key.repeat
+#elif SDL_VERSION_ATLEAST(2,0,0)
+         && !lpEvent->key.repeat
+#endif
+      )
+      {
+         g_InputState.dwKeyPress |= kKeyMinimap;
+      }
+      else if (lpEvent->key.keysym.sym ==
+#if SDL_VERSION_ATLEAST(3,0,0)
+         SDLK_H && !lpEvent3->key.repeat
+#elif SDL_VERSION_ATLEAST(2,0,0)
+         SDLK_h && !lpEvent->key.repeat
+#else
+         SDLK_h
+#endif
+      )
+      {
+         g_InputState.dwKeyPress |= kKeyBattleHud;
       }
 #if PAL_HAS_GLSL
       else if (lpEvent->key.keysym.sym == SDLK_z)
@@ -1443,4 +1490,75 @@ PAL_RegisterInputFilter(
 		input_event_filter = event_filter;
 	if (shutdown_filter)
 		input_shutdown_filter = shutdown_filter;
+}
+
+VOID
+PAL_SetFastForwardOverride(
+   INT                    iOverride
+)
+/*++
+  Purpose:
+
+    Override fast-forward state (primarily for unit tests).
+
+  Parameters:
+
+    [IN]  iOverride - -1 to use live keyboard, 0 to force off, 1 to force on.
+
+  Return value:
+
+    None.
+
+--*/
+{
+   g_iFastForwardOverride = iOverride;
+}
+
+BOOL
+PAL_IsFastForwarding(
+   VOID
+)
+/*++
+  Purpose:
+
+    Check if the player is holding a fast-forward key (Tab or Right Ctrl).
+    Ignores Alt+Tab and Win+Tab so window switching does not fast-forward.
+
+  Parameters:
+
+    None.
+
+  Return value:
+
+    TRUE if fast-forwarding is active, FALSE otherwise.
+
+--*/
+{
+   LPCBYTE keyState;
+
+   if (g_iFastForwardOverride >= 0)
+   {
+      return g_iFastForwardOverride != 0;
+   }
+
+   if (g_bAppInBackground)
+   {
+      return FALSE;
+   }
+
+   keyState = (LPCBYTE)SDL_GetKeyboardState(NULL);
+   if (keyState == NULL)
+   {
+      return FALSE;
+   }
+
+#if SDL_VERSION_ATLEAST(2,0,0)
+   {
+      return keyState[SDL_SCANCODE_LSHIFT] ? TRUE : FALSE;
+   }
+#else
+   {
+      return keyState[SDLK_LSHIFT] ? TRUE : FALSE;
+   }
+#endif
 }

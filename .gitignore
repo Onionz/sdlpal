@@ -282,3 +282,7 @@ emscripten/*.cpp
 
 # macOS Trashes
 *.DS_Store
+
+# Ninja build tracking
+.ninja_deps
+.ninja_log

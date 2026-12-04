@@ -24,6 +24,26 @@
 static int     g_iNumInventory = 0;
 static WORD    g_wItemFlags = 0;
 static BOOL    g_fNoDesc = FALSE;
+static int     g_rgFilteredInv[MAX_INVENTORY];
+
+static INVENTORY *
+PAL_ItemMenuGetEntry(
+   int iMenuIdx
+)
+{
+   if (iMenuIdx < 0 || iMenuIdx >= g_iNumInventory)
+   {
+      return NULL;
+   }
+   {
+      int idx = g_rgFilteredInv[iMenuIdx];
+      if (idx < 0 || idx >= MAX_INVENTORY)
+      {
+         return NULL;
+      }
+      return &gpGlobals->rgInventory[idx];
+   }
+}
 
 WORD
 PAL_ItemSelectMenuUpdate(
@@ -104,7 +124,11 @@ PAL_ItemSelectMenuUpdate(
    //
    // Make sure the current menu item index is in bound
    //
-   if (gpGlobals->iCurInvMenuItem + item_delta < 0)
+   if (g_iNumInventory <= 0)
+   {
+      gpGlobals->iCurInvMenuItem = 0;
+   }
+   else if (gpGlobals->iCurInvMenuItem + item_delta < 0)
       gpGlobals->iCurInvMenuItem = 0;
    else if (gpGlobals->iCurInvMenuItem + item_delta >= g_iNumInventory)
       gpGlobals->iCurInvMenuItem = g_iNumInventory-1;
@@ -131,10 +155,11 @@ PAL_ItemSelectMenuUpdate(
    {
       for (k = 0; k < iItemsPerLine; k++)
       {
-         wObject = gpGlobals->rgInventory[i].wItem;
+         INVENTORY *pEntry = PAL_ItemMenuGetEntry(i);
+         wObject = (pEntry != NULL) ? pEntry->wItem : 0;
          bColor = MENUITEM_COLOR;
 
-         if (i >= MAX_INVENTORY || wObject == 0)
+         if (i >= g_iNumInventory || wObject == 0)
          {
             //
             // End of the list reached
@@ -146,7 +171,7 @@ PAL_ItemSelectMenuUpdate(
          if (i == gpGlobals->iCurInvMenuItem)
          {
             if (!(gpGlobals->g.rgObject[wObject].item.wFlags & g_wItemFlags) ||
-               (SHORT)gpGlobals->rgInventory[i].nAmount <= (SHORT)gpGlobals->rgInventory[i].nAmountInUse)
+               (SHORT)pEntry->nAmount <= (SHORT)pEntry->nAmountInUse)
             {
                //
                // This item is not selectable
@@ -158,7 +183,7 @@ PAL_ItemSelectMenuUpdate(
                //
                // This item is selectable
                //
-               if (gpGlobals->rgInventory[i].nAmount == 0)
+               if (pEntry->nAmount == 0)
                {
                   bColor = MENUITEM_COLOR_EQUIPPEDITEM;
                }
@@ -169,14 +194,14 @@ PAL_ItemSelectMenuUpdate(
             }
          }
          else if (!(gpGlobals->g.rgObject[wObject].item.wFlags & g_wItemFlags) ||
-            (SHORT)gpGlobals->rgInventory[i].nAmount <= (SHORT)gpGlobals->rgInventory[i].nAmountInUse)
+            (SHORT)pEntry->nAmount <= (SHORT)pEntry->nAmountInUse)
          {
             //
             // This item is not selectable
             //
             bColor = MENUITEM_COLOR_INACTIVE;
          }
-         else if (gpGlobals->rgInventory[i].nAmount == 0)
+         else if (pEntry->nAmount == 0)
          {
             bColor = MENUITEM_COLOR_EQUIPPEDITEM;
          }
@@ -198,8 +223,7 @@ PAL_ItemSelectMenuUpdate(
             PAL_RLEBlitToSurface(PAL_SpriteGetFrame(gpSpriteUI, SPRITENUM_ITEMBOX), gpScreen,
                PAL_XY(xBase, yBase - iPictureYOffset));
 
-            if (PAL_MKFReadChunk(bufImage, 2048,
-               gpGlobals->g.rgObject[wObject].item.wBitmap, gpGlobals->f.fpBALL) > 0)
+            if (PAL_SkillLoadItemBitmap(wObject, bufImage, sizeof(bufImage)) > 0)
             {
                PAL_RLEBlitToSurface(bufImage, gpScreen, PAL_XY(xBase + 8, yBase + 7 - iPictureYOffset));
             }
@@ -208,9 +232,9 @@ PAL_ItemSelectMenuUpdate(
          //
          // Draw the amount of this item
          //
-         if ((SHORT)gpGlobals->rgInventory[i].nAmount - (SHORT)gpGlobals->rgInventory[i].nAmountInUse > 1)
+         if ((SHORT)pEntry->nAmount - (SHORT)pEntry->nAmountInUse > 1)
          {
-            PAL_DrawNumber(gpGlobals->rgInventory[i].nAmount - gpGlobals->rgInventory[i].nAmountInUse,
+            PAL_DrawNumber(pEntry->nAmount - pEntry->nAmountInUse,
                2, PAL_XY(15 + iAmountXOffset + k * iItemTextWidth, 17 + j * 18), kNumColorCyan, kNumAlignRight);
          }
 
@@ -221,24 +245,35 @@ PAL_ItemSelectMenuUpdate(
    //
    // Draw the cursor on the current selected item
    //
-   PAL_RLEBlitToSurface(PAL_SpriteGetFrame(gpSpriteUI, SPRITENUM_CURSOR), gpScreen, cursorPos);
+   if (g_iNumInventory > 0)
+   {
+      PAL_RLEBlitToSurface(PAL_SpriteGetFrame(gpSpriteUI, SPRITENUM_CURSOR), gpScreen, cursorPos);
+   }
 
-   wObject = gpGlobals->rgInventory[gpGlobals->iCurInvMenuItem].wItem;
+   {
+      INVENTORY *pCur = PAL_ItemMenuGetEntry(gpGlobals->iCurInvMenuItem);
+      wObject = (pCur != NULL) ? pCur->wItem : 0;
+   }
 
    //
    // Draw the description of the selected item
    //
-   if (!gConfig.fIsWIN95)
    {
-      if (!g_fNoDesc && gpGlobals->lpObjectDesc != NULL)
-	  {
-         WCHAR szDesc[512], *next;
-         const WCHAR *d = PAL_GetObjectDesc(gpGlobals->lpObjectDesc, wObject);
+      BOOL fDrewCustomDesc = FALSE;
 
+      if (!g_fNoDesc && PAL_SkillRedesignEnabled() && wObject != 0)
+      {
+         const WCHAR *d = PAL_EquipGetDesc(wObject);
+         if (d == NULL)
+         {
+            d = PAL_ItemGetDesc(wObject);
+         }
          if (d != NULL)
          {
+            WCHAR szDesc[512], *next;
             k = 150 - gConfig.ScreenLayout.ExtraItemDescLines * 16;
-            wcscpy(szDesc, d);
+            wcsncpy(szDesc, d, 511);
+            szDesc[511] = L'\0';
             d = szDesc;
 
             while (TRUE)
@@ -259,26 +294,62 @@ PAL_ItemSelectMenuUpdate(
 
                d = next;
             }
+            fDrewCustomDesc = TRUE;
          }
       }
-   }
-   else
-   {
-      if (!g_fNoDesc)
+
+      if (!fDrewCustomDesc && !gConfig.fIsWIN95)
       {
-         wScript = gpGlobals->g.rgObject[wObject].item.wScriptDesc;
-         line = 0;
-         while (wScript && gpGlobals->g.lprgScriptEntry[wScript].wOperation != 0)
+         if (!g_fNoDesc && gpGlobals->lpObjectDesc != NULL)
          {
-            if (gpGlobals->g.lprgScriptEntry[wScript].wOperation == 0xFFFF)
+            WCHAR szDesc[512], *next;
+            const WCHAR *d = PAL_GetObjectDesc(gpGlobals->lpObjectDesc, wObject);
+
+            if (d != NULL)
             {
-               int line_incr = (gpGlobals->g.lprgScriptEntry[wScript].rgwOperand[1] != 1) ? 1 : 0;
-               wScript = PAL_RunAutoScript(wScript, PAL_ITEM_DESC_BOTTOM | line);
-               line += line_incr;
+               k = 150 - gConfig.ScreenLayout.ExtraItemDescLines * 16;
+               wcscpy(szDesc, d);
+               d = szDesc;
+
+               while (TRUE)
+               {
+                  next = wcschr(d, '*');
+                  if (next != NULL)
+                  {
+                     *next++ = '\0';
+                  }
+
+                  PAL_DrawText(d, PAL_XY(75, k), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+                  k += 16;
+
+                  if (next == NULL)
+                  {
+                     break;
+                  }
+
+                  d = next;
+               }
             }
-            else
+         }
+      }
+      else if (!fDrewCustomDesc)
+      {
+         if (!g_fNoDesc)
+         {
+            wScript = gpGlobals->g.rgObject[wObject].item.wScriptDesc;
+            line = 0;
+            while (wScript && gpGlobals->g.lprgScriptEntry[wScript].wOperation != 0)
             {
-               wScript = PAL_RunAutoScript(wScript, 0);
+               if (gpGlobals->g.lprgScriptEntry[wScript].wOperation == 0xFFFF)
+               {
+                  int line_incr = (gpGlobals->g.lprgScriptEntry[wScript].rgwOperand[1] != 1) ? 1 : 0;
+                  wScript = PAL_RunAutoScript(wScript, PAL_ITEM_DESC_BOTTOM | line);
+                  line += line_incr;
+               }
+               else
+               {
+                  wScript = PAL_RunAutoScript(wScript, 0);
+               }
             }
          }
       }
@@ -286,11 +357,12 @@ PAL_ItemSelectMenuUpdate(
 
    if (g_InputState.dwKeyPress & kKeySearch)
    {
-      if ((gpGlobals->g.rgObject[wObject].item.wFlags & g_wItemFlags) &&
-         (SHORT)gpGlobals->rgInventory[gpGlobals->iCurInvMenuItem].nAmount >
-         (SHORT)gpGlobals->rgInventory[gpGlobals->iCurInvMenuItem].nAmountInUse)
+      INVENTORY *pCur = PAL_ItemMenuGetEntry(gpGlobals->iCurInvMenuItem);
+      if (pCur != NULL && wObject != 0 &&
+         (gpGlobals->g.rgObject[wObject].item.wFlags & g_wItemFlags) &&
+         (SHORT)pCur->nAmount > (SHORT)pCur->nAmountInUse)
       {
-         if (gpGlobals->rgInventory[gpGlobals->iCurInvMenuItem].nAmount > 0)
+         if (pCur->nAmount > 0)
          {
             j = (gpGlobals->iCurInvMenuItem < iItemsPerLine * iPageLineOffset) ? (gpGlobals->iCurInvMenuItem / iItemsPerLine) : iPageLineOffset;
             k = gpGlobals->iCurInvMenuItem % iItemsPerLine;
@@ -340,13 +412,30 @@ PAL_ItemSelectMenuInit(
    PAL_CompressInventory();
 
    //
-   // Count the total number of items in inventory
+   // Build filtered view index mapping (without mutating gpGlobals->rgInventory)
    //
    g_iNumInventory = 0;
-   while (g_iNumInventory < MAX_INVENTORY &&
-      gpGlobals->rgInventory[g_iNumInventory].wItem != 0)
+   for (i = 0; i < MAX_INVENTORY && gpGlobals->rgInventory[i].wItem != 0; i++)
    {
-      g_iNumInventory++;
+      WORD wObj = gpGlobals->rgInventory[i].wItem;
+      if (gpGlobals->fInBattle && PAL_SkillRedesignEnabled())
+      {
+         if (!(gpGlobals->g.rgObject[wObj].item.wFlags & wItemFlags) ||
+             (SHORT)gpGlobals->rgInventory[i].nAmount <= (SHORT)gpGlobals->rgInventory[i].nAmountInUse)
+         {
+            continue;
+         }
+         if ((wItemFlags & kItemFlagUsable) && !PAL_ItemCanUseInBattle(wObj))
+         {
+            continue;
+         }
+      }
+      g_rgFilteredInv[g_iNumInventory++] = i;
+   }
+
+   if (gpGlobals->iCurInvMenuItem >= g_iNumInventory)
+   {
+      gpGlobals->iCurInvMenuItem = (g_iNumInventory > 0) ? (g_iNumInventory - 1) : 0;
    }
 
    //
@@ -354,6 +443,11 @@ PAL_ItemSelectMenuInit(
    //
    if ((wItemFlags & kItemFlagUsable) && !gpGlobals->fInBattle)
    {
+      int iRawTail = 0;
+      while (iRawTail < MAX_INVENTORY && gpGlobals->rgInventory[iRawTail].wItem != 0)
+      {
+         iRawTail++;
+      }
       for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex; i++)
       {
          w = gpGlobals->rgParty[i].wPlayerRole;
@@ -362,13 +456,14 @@ PAL_ItemSelectMenuInit(
          {
             if (gpGlobals->g.rgObject[gpGlobals->g.PlayerRoles.rgwEquipment[j][w]].item.wFlags & kItemFlagUsable)
             {
-               if (g_iNumInventory < MAX_INVENTORY)
+               if (iRawTail < MAX_INVENTORY && g_iNumInventory < MAX_INVENTORY)
                {
-                  gpGlobals->rgInventory[g_iNumInventory].wItem = gpGlobals->g.PlayerRoles.rgwEquipment[j][w];
-                  gpGlobals->rgInventory[g_iNumInventory].nAmount = 0;
-                  gpGlobals->rgInventory[g_iNumInventory].nAmountInUse = (WORD)-1;
+                  gpGlobals->rgInventory[iRawTail].wItem = gpGlobals->g.PlayerRoles.rgwEquipment[j][w];
+                  gpGlobals->rgInventory[iRawTail].nAmount = 0;
+                  gpGlobals->rgInventory[iRawTail].nAmountInUse = (WORD)-1;
 
-                  g_iNumInventory++;
+                  g_rgFilteredInv[g_iNumInventory++] = iRawTail;
+                  iRawTail++;
                }
             }
          }
@@ -410,8 +505,9 @@ PAL_ItemSelectMenu(
 
    if (lpfnMenuItemChanged != NULL)
    {
+      INVENTORY *pCur = PAL_ItemMenuGetEntry(gpGlobals->iCurInvMenuItem);
       g_fNoDesc = TRUE;
-      (*lpfnMenuItemChanged)(gpGlobals->rgInventory[gpGlobals->iCurInvMenuItem].wItem);
+      (*lpfnMenuItemChanged)((pCur != NULL) ? pCur->wItem : 0);
    }
 
    dwTime = SDL_GetTicks();
@@ -449,11 +545,12 @@ PAL_ItemSelectMenu(
 
       if (iPrevIndex != gpGlobals->iCurInvMenuItem)
       {
-         if (gpGlobals->iCurInvMenuItem >= 0 && gpGlobals->iCurInvMenuItem < MAX_INVENTORY)
+         INVENTORY *pCur = PAL_ItemMenuGetEntry(gpGlobals->iCurInvMenuItem);
+         if (pCur != NULL)
          {
             if (lpfnMenuItemChanged != NULL)
             {
-               (*lpfnMenuItemChanged)(gpGlobals->rgInventory[gpGlobals->iCurInvMenuItem].wItem);
+               (*lpfnMenuItemChanged)(pCur->wItem);
             }
          }
 

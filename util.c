@@ -292,6 +292,22 @@ UTIL_Delay(
    }
 }
 
+void
+PAL_CutsceneDelay(
+   unsigned int ms
+)
+{
+   unsigned int t = SDL_GetTicks() + ms;
+
+   PAL_ProcessEvent();
+
+   while (!PAL_IsFastForwarding() && !SDL_TICKS_PASSED(SDL_GetTicks(), t))
+   {
+      SDL_Delay(1);
+      PAL_ProcessEvent();
+   }
+}
+
 unsigned int
 UTIL_NextPowerOfTwo(
    unsigned int x

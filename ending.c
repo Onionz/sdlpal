@@ -96,6 +96,13 @@ PAL_ShowFBP(
       {
          for (j = 0; j < 6; j++)
          {
+            PAL_ProcessEvent();
+            if (PAL_IsFastForwarding())
+            {
+               i = 16;
+               break;
+            }
+
             //
             // Blend the pixels in the 2 buffers, and put the result into the
             // backup buffer
@@ -112,7 +119,7 @@ PAL_ShowFBP(
             }
 
             VIDEO_UpdateScreen(NULL);
-            UTIL_Delay(wFade);
+            PAL_CutsceneDelay(wFade);
          }
       }
 
@@ -193,6 +200,18 @@ PAL_ScrollFBP(
 
    for (l = 0; l < 220; l++)
    {
+      PAL_ProcessEvent();
+      if (PAL_IsFastForwarding())
+      {
+         if (gpGlobals->fNeedToFadeIn)
+         {
+            PAL_SetPalette(gpGlobals->wNumPalette, gpGlobals->fNightPalette);
+            gpGlobals->fNeedToFadeIn = FALSE;
+            VIDEO_UpdateSurfacePalette(p);
+         }
+         break;
+      }
+
       i = l;
       if (i > 200)
       {
@@ -251,7 +270,7 @@ PAL_ScrollFBP(
          VIDEO_UpdateSurfacePalette(p);
       }
 
-      UTIL_Delay(800 / wScrollSpeed);
+      PAL_CutsceneDelay(800 / wScrollSpeed);
    }
 
    VIDEO_CopyEntireSurface(p, gpScreen);
@@ -311,6 +330,17 @@ PAL_EndingAnimation(
 
    for (i = 0; i < 400; i++)
    {
+      PAL_ProcessEvent();
+      if (PAL_IsFastForwarding())
+      {
+         if (gpGlobals->fNeedToFadeIn)
+         {
+            PAL_SetPalette(gpGlobals->wNumPalette, gpGlobals->fNightPalette);
+            gpGlobals->fNeedToFadeIn = FALSE;
+         }
+         break;
+      }
+
       //
       // Draw the background
       //
@@ -361,7 +391,7 @@ PAL_EndingAnimation(
          VIDEO_UpdateSurfacePalette(pLower);
       }
 
-      UTIL_Delay(50);
+      PAL_CutsceneDelay(50);
    }
 
    gpGlobals->wScreenWave = 0;
@@ -460,7 +490,7 @@ PAL_EndingScreen(
 
 		PAL_WaitForKey(0);
 		AUDIO_PlayMusic(0, FALSE, 1);
-		UTIL_Delay(500);
+		PAL_CutsceneDelay(500);
 	}
 
 	if (!PAL_PlayAVI("6.avi"))

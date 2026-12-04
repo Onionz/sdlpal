@@ -72,7 +72,14 @@ PAL_GameMain(
       //
       // Wait for the time of one frame. Accept input here.
       //
-      PAL_DelayUntil(dwTime);
+      if (!(gpGlobals->fEnteringScene && PAL_IsFastForwarding()))
+      {
+         PAL_DelayUntil(dwTime);
+      }
+      else
+      {
+         PAL_ProcessEvent();
+      }
 
       //
       // Set the time of the next frame.

@@ -39,13 +39,16 @@ typedef struct tagTRIGGERRANGE { PAL_POS rgPos[13]; } TRIGGERRANGE;
 #define PAL_XY_OFFSET(xy, x, y)    (PAL_POS)(((((INT)(y) << 16) & 0xFFFF0000) + ((xy) & 0xFFFF0000)) | (((INT)(x) & 0xFFFF) + ((xy) & 0xFFFF)))
 
 // maximum number of players in party
-#define     MAX_PLAYERS_IN_PARTY         3
+#define     MAX_PLAYERS_IN_PARTY         4
 
 // total number of possible player roles
 #define     MAX_PLAYER_ROLES             6
 
 // totally number of playable player roles
 #define     MAX_PLAYABLE_PLAYER_ROLES    5
+
+// maximum party members + followers (up to 4 heroes + 2 followers)
+#define     MAX_PARTY_AND_FOLLOWERS      (MAX_PLAYERS_IN_PARTY + 2)
 
 // maximum entries of inventory
 #define     MAX_INVENTORY                256
@@ -288,6 +291,14 @@ PAL_C_LINKAGE_END
       SDL_Delay(1); \
    }
 
+#define PAL_CutsceneDelayUntil(t) \
+   PAL_ProcessEvent(); \
+   while (!PAL_IsFastForwarding() && !SDL_TICKS_PASSED(SDL_GetTicks(), (t))) \
+   { \
+      PAL_ProcessEvent(); \
+      SDL_Delay(1); \
+   }
+
 #if SDL_VERSION_ATLEAST(2,0,0)
 #define PAL_DelayUntilPC(t) \
    PAL_ProcessEvent(); \
@@ -296,10 +307,18 @@ PAL_C_LINKAGE_END
       PAL_ProcessEvent(); \
       SDL_Delay(1); \
    }
+#define PAL_CutsceneDelayUntilPC(t) \
+   PAL_ProcessEvent(); \
+   while (!PAL_IsFastForwarding() && SDL_GetPerformanceCounter() < (t)) \
+   { \
+      PAL_ProcessEvent(); \
+      SDL_Delay(1); \
+   }
 #else
 #define SDL_GetPerformanceFrequency() (1000)
 #define SDL_GetPerformanceCounter SDL_GetTicks
 #define PAL_DelayUntilPC PAL_DelayUntil
+#define PAL_CutsceneDelayUntilPC PAL_CutsceneDelayUntil
 #endif
 
 #endif // _PALUTILS_H

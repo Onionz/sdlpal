@@ -102,6 +102,26 @@ AUDIO_DecreaseVolume(
    VOID
 );
 
+INT
+AUDIO_GetMusicVolume(
+   VOID
+);
+
+INT
+AUDIO_GetSoundVolume(
+   VOID
+);
+
+VOID
+AUDIO_SetMusicVolume(
+   INT    iVolume
+);
+
+VOID
+AUDIO_SetSoundVolume(
+   INT    iVolume
+);
+
 VOID
 AUDIO_PlayMusic(
    INT       iNumRIX,
