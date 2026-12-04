@@ -17,8 +17,30 @@
 - **技能视觉形象与动画演出方案**：`docs/skill_visuals.md`
 - **全员不死线剧情重设计**：`docs/story_redesign.md`
 - **配套装备重设计（含单剑/双剑严格划分）**：`docs/equipment_redesign.md`
+- **装备图标与像素化方案**：`docs/equipment_visuals.md`
 - **使用类道具重设计（四轨补给、十里香聚怪与新角色预留）**：`docs/item_redesign.md`
 - **经济与产出平衡重设计（商店、怪物掉落、可偷取与宝箱分工）**：`docs/economy_loot_redesign.md`
 - **怪物圣属性与三维葫芦扩展**：`docs/monster_extensions.md`
+- **后续版本待办清单（紫金葫芦三维炼化、真 HE 结局拦截、民间解毒偏方补充等）**：`docs/TODO.md`
 
-> 本地运行环境提醒：当前使用 Steam 正版 98 柔情篇资源（`D:\SteamLibrary\steamapps\common\PAL\PAL98\`）+ 独立外挂引擎（`build/sdlpal.exe`、`build/sdlpal.cfg`），不改 Steam 原文件、不打包 Steam MOD；编译 `sdlpal.exe` 时需一并链接 `win32/sdlpal.rc`。
+# 本地编译、测试与存档流程
+
+- **一键编译游戏与单元测试**：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File win32\build_mingw.ps1
+  ```
+  - 可选参数：`-OnlyApp`（仅编 `build\sdlpal.exe`）、`-OnlyTests`（仅编 `build\sdlpal-tests.exe`）、`-Clean`（清理 `build\obj\` 全量重编）、`-MingwBin <path>`（指定 MinGW `bin` 目录）。
+  - 脚本会自动解析 `win32\sdlpal.vcxproj`、预处理并链接 `win32\sdlpal.rc` 与 `build\SDL3.dll`，中间 `.o` 文件输出至 `build\obj\`（已被 `.gitignore` 忽略），默认优先查找 CLion 内置 MinGW（`C:\Program Files\JetBrains\CLion 2025.2.3\bin\mingw\bin`）或 `PATH` 中的 MinGW。
+- **运行单元测试**：
+  ```powershell
+  .\build\sdlpal-tests.exe
+  ```
+  - 当前包含 `tests/` 下 8 个测试套件（共 61 个用例）。
+- **重新生成测试存档（槽位 3 / 4 / 5）**：
+  - `.\build\sdlpal.exe --make-test-save --quiet`：更新 5 号槽位全技能 / 全装备 / 新角色测试房存档。
+  - `.\build\sdlpal.exe --make-story-saves --quiet`：更新 3 / 4 号槽位全员不死线关键剧情存档。
+- **运行游戏**：
+  - `.\build\sdlpal.exe`：读取 `build\sdlpal.cfg` 与 Steam 正版 98 柔情篇资源（`D:\SteamLibrary\steamapps\common\PAL\PAL98\`），**不改 Steam 原文件、不打包 Steam MOD**。
+- **仓库与 Git 注意事项**：
+  - `scripts/`、`3rd/SDL` 等目录为 git submodule，自建辅助脚本请放在 `win32/` 下而不要放入 `scripts/`。
+  - 检查工作区状态请使用 `git status --ignore-submodules=all`；推送只推 `origin`（`https://github.com/Onionz/sdlpal.git`），不要推 `upstream`。
