@@ -1912,6 +1912,7 @@ PAL_StartBattle(
    g_Battle.UI.dwMsgShowTime = 0;
    g_Battle.UI.state = kBattleUIWait;
    g_Battle.UI.fAutoAttack = FALSE;
+   g_Battle.UI.fSmartAutoBattle = FALSE;
    g_Battle.UI.iSelectedIndex = 0;
    g_Battle.UI.iPrevEnemyTarget = -1;
    g_Battle.UI.iInspectEnemyIndex = -1;

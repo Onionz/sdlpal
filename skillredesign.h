@@ -968,6 +968,99 @@ PAL_SkillToggleTestProficiency(
    VOID
 );
 
+// Smart Cast & Continuous Auto-Battle with Danger Pause (v1.1)
+typedef enum tagSMARTCASTDANGER
+{
+   kSmartDangerNone = 0,
+   kSmartDangerUnrevivableDown,
+   kSmartDangerMultiDown,
+   kSmartDangerCriticalNoHeal
+} SMARTCASTDANGER;
+
+typedef struct tagSMARTCASTACTION
+{
+   WORD            wActionType;
+   WORD            wObjectID;
+   SHORT           sTarget;
+} SMARTCASTACTION;
+
+typedef struct tagSMARTCASTROUNDSTATE
+{
+   BOOL            rgfAllyRevived[MAX_PLAYERS_IN_PARTY];
+   BOOL            rgfAllyHealed[MAX_PLAYERS_IN_PARTY];
+   BOOL            rgfAllyCleansed[MAX_PLAYERS_IN_PARTY];
+   INT             rgiEnemyVirtualHP[MAX_ENEMIES_IN_TEAM];
+} SMARTCASTROUNDSTATE;
+
+VOID
+PAL_SmartCastInitRoundState(
+   SMARTCASTROUNDSTATE *pState
+);
+
+SMARTCASTDANGER
+PAL_SmartCastCheckDanger(
+   LPCWSTR             *ppszOutReason
+);
+
+VOID
+PAL_SmartCastPlanForPlayer(
+   WORD                 wPartyIndex,
+   SMARTCASTROUNDSTATE *pState,
+   SMARTCASTACTION     *pOutAction
+);
+
+// Purple-Gold Gourd 3D Alchemy (v1.1)
+typedef enum tagGOURDCATEGORY
+{
+   kGourdCatYao = 0,
+   kGourdCatDu  = 1,
+   kGourdCatGu  = 2,
+   kGourdCatCount
+} GOURDCATEGORY;
+
+typedef struct tagGOURDRECIPE
+{
+   GOURDCATEGORY   eCategory;
+   WORD            wCost;
+   WORD            wItemID;
+   LPCWSTR         szFallbackName;
+   LPCWSTR         szTierLabel;
+} GOURDRECIPE;
+
+BOOL
+PAL_SkillHasPurpleGourd(
+   VOID
+);
+
+DWORD
+PAL_SkillGetGourdPool(
+   GOURDCATEGORY   eCat
+);
+
+INT
+PAL_SkillGetGourdRecipeCount(
+   GOURDCATEGORY   eCat
+);
+
+const GOURDRECIPE *
+PAL_SkillGetGourdRecipe(
+   GOURDCATEGORY   eCat,
+   INT             iIndex
+);
+
+BOOL
+PAL_SkillCanRefineGourdRecipe(
+   GOURDCATEGORY   eCat,
+   INT             iIndex
+);
+
+BOOL
+PAL_SkillRefineGourdRecipe(
+   GOURDCATEGORY   eCat,
+   INT             iIndex,
+   WORD           *pwOutItemID
+);
+
 PAL_C_LINKAGE_END
 
 #endif

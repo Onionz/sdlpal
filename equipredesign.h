@@ -255,6 +255,25 @@ PAL_EquipTryQinglongSurvive(
    INT            *piDamageInOut
 );
 
+typedef struct tagEQUIPDELTAPREVIEW
+{
+   BOOL          fCanEquip;
+   BOOL          fRoleMatches;
+   INT           iTargetSlot;       // 0 = main/normal slot, 1 = offhand slot, -1 = same-type conflict
+   WORD          wReplacedItem;
+   WORD          wReqLevel;
+   SHORT         rgsStatDelta[5];   // Attack, Magic, Defense, Dexterity, FleeRate
+   SHORT         sMaxHPDelta;
+   SHORT         sMaxMPDelta;
+} EQUIPDELTAPREVIEW;
+
+BOOL
+PAL_EquipCalcPreviewDelta(
+   WORD               wItem,
+   WORD               wPlayerRole,
+   EQUIPDELTAPREVIEW *pOut
+);
+
 PAL_C_LINKAGE_END
 
 #endif // EQUIPREDESIGN_H

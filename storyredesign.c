@@ -641,6 +641,14 @@ PAL_StoryRedesignEnabled(
    return gConfig.fEnableStoryRedesign;
 }
 
+BOOL
+PAL_StoryShouldUseHappyEnding(
+   VOID
+)
+{
+   return PAL_StoryRedesignEnabled();
+}
+
 VOID
 PAL_StoryRedesignReset(
    VOID
@@ -656,6 +664,7 @@ PAL_StoryRedesignReset(
    g_StoryBattle.fCapitalSpider      = FALSE;
    g_StoryBattle.fFinalBossScaled    = FALSE;
    g_StoryBattle.fForceCapitalSpider = FALSE;
+   PAL_ResetHappyEndingPlayed();
 }
 
 BOOL
@@ -2660,11 +2669,26 @@ PAL_StoryOnScriptInstruction(
    // =========================================================================
    // 13. Final Boss Victory -> 4-Hero All-Survive Happy Ending (HE)!
    // =========================================================================
-   if (STORY_MatchWordList(wEntry, p->wScrFinalEnding, 3) &&
-       !PAL_StoryHasFlag(kStoryFlag_HappyEndingDone))
+   if (STORY_MatchWordList(wEntry, p->wScrFinalEnding, 3))
    {
-      STORY_PlayHappyEndingEpilogue();
-      return FALSE;
+      if (!PAL_StoryHasFlag(kStoryFlag_HappyEndingDone))
+      {
+         STORY_PlayHappyEndingEpilogue();
+      }
+      while (*pwScriptEntry < gpGlobals->g.nScriptEntry &&
+             gpGlobals->g.lprgScriptEntry[*pwScriptEntry].wOperation != 0x0000)
+      {
+         (*pwScriptEntry)++;
+      }
+      if (gpScreen != NULL)
+      {
+         PAL_PlayHappyEndingSequence();
+         PAL_AdditionalCredits();
+#ifndef UNIT_TEST
+         PAL_Shutdown(0);
+#endif
+      }
+      return TRUE;
    }
 
    return FALSE;

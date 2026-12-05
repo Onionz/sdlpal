@@ -110,6 +110,7 @@ typedef struct tagBATTLEUI
    WORD             wObjectID;            // object ID of the item or magic to use
 
    BOOL             fAutoAttack;          // TRUE if auto attack
+   BOOL             fSmartAutoBattle;     // TRUE if continuous smart auto-battle is active (per-battle)
 
    SHOWNUM          rgShowNum[BATTLEUI_MAX_SHOWNUM];
 } BATTLEUI;

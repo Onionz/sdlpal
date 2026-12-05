@@ -1224,3 +1224,75 @@ TEST(SkillRedesign, HiddenStatExpFollowsPrimaryAndSecondaryStats) {
     *gpGlobals = savedGlobals;
     gConfig.fEnableSkillRedesign = fPrev;
 }
+
+TEST(SkillRedesign, PurpleGourdOwnershipGateZeroCollectAnd3DAlchemy) {
+    GLOBALVARS savedGlobals = *gpGlobals;
+    BOOL fPrev = gConfig.fEnableSkillRedesign;
+    memset(gpGlobals, 0, sizeof(GLOBALVARS));
+    gConfig.fEnableSkillRedesign = TRUE;
+    PAL_SkillRedesignReset();
+
+    // 1. Enemies with wOrigCollectValue == 0 produce zero gourd values
+    ENEMYGOURDVALUES gvZero = PAL_SkillGetEnemyGourdValuesByName(L"扬州官兵", 0);
+    EXPECT_EQ(0, gvZero.bYao);
+    EXPECT_EQ(0, gvZero.bDu);
+    EXPECT_EQ(0, gvZero.bGu);
+
+    // 2. Without Purple Gourd in inventory, killing enemies absorbs nothing
+    EXPECT_FALSE(PAL_SkillHasPurpleGourd());
+    PAL_SkillOnEnemyKilled(400, 10, FALSE);
+    EXPECT_EQ(0u, g_SkillSave.dwGourdYao);
+    EXPECT_EQ(0u, g_SkillSave.dwGourdDu);
+    EXPECT_EQ(0u, g_SkillSave.dwGourdGu);
+
+    // 3. With Purple Gourd, non-boss enemies with collect > 0 absorb, while collect == 0 & bosses do not
+    PAL_AddItemToInventory(STORY_ITEM_PURPLE_GOURD, 1);
+    EXPECT_TRUE(PAL_SkillHasPurpleGourd());
+    PAL_SkillOnEnemyKilled(400, 0, FALSE);
+    EXPECT_EQ(0u, g_SkillSave.dwGourdYao);
+    PAL_SkillOnEnemyKilled(400, 10, TRUE); // Boss
+    EXPECT_EQ(0u, g_SkillSave.dwGourdYao);
+    PAL_SkillOnEnemyKilled(400, 10, FALSE);
+    EXPECT_EQ(5u, g_SkillSave.dwGourdYao);
+
+    // 4. 3D Alchemy recipes: query, insufficient rejection, and refining 金蚕王 [150]
+    EXPECT_GT(PAL_SkillGetGourdRecipeCount(kGourdCatYao), 5);
+    EXPECT_GT(PAL_SkillGetGourdRecipeCount(kGourdCatDu), 4);
+    EXPECT_GT(PAL_SkillGetGourdRecipeCount(kGourdCatGu), 4);
+
+    g_SkillSave.dwGourdYao = 30;
+    g_SkillSave.dwGourdDu  = 10;
+    g_SkillSave.dwGourdGu  = 185;
+    gpGlobals->wCollectValue = 225;
+
+    WORD wOut = 0;
+    // Refine 灵葫仙丹 [111] (cost 25 Yao)
+    INT idxLinghu = -1;
+    for (INT i = 0; i < PAL_SkillGetGourdRecipeCount(kGourdCatYao); i++) {
+        const GOURDRECIPE *r = PAL_SkillGetGourdRecipe(kGourdCatYao, i);
+        if (r && r->wItemID == 111) { idxLinghu = i; break; }
+    }
+    ASSERT_GE(idxLinghu, 0);
+    EXPECT_TRUE(PAL_SkillCanRefineGourdRecipe(kGourdCatYao, idxLinghu));
+    EXPECT_TRUE(PAL_SkillRefineGourdRecipe(kGourdCatYao, idxLinghu, &wOut));
+    EXPECT_EQ(111u, wOut);
+    EXPECT_EQ(5u, g_SkillSave.dwGourdYao);
+    EXPECT_GE(PAL_GetItemAmount(111), 1);
+    EXPECT_FALSE(PAL_SkillCanRefineGourdRecipe(kGourdCatYao, idxLinghu));
+
+    // Refine 金蚕王 [150] (cost 180 Gu)
+    INT idxJincan = -1;
+    for (INT i = 0; i < PAL_SkillGetGourdRecipeCount(kGourdCatGu); i++) {
+        const GOURDRECIPE *r = PAL_SkillGetGourdRecipe(kGourdCatGu, i);
+        if (r && r->wItemID == 150) { idxJincan = i; break; }
+    }
+    ASSERT_GE(idxJincan, 0);
+    EXPECT_TRUE(PAL_SkillRefineGourdRecipe(kGourdCatGu, idxJincan, &wOut));
+    EXPECT_EQ(150u, wOut);
+    EXPECT_EQ(5u, g_SkillSave.dwGourdGu);
+    EXPECT_GE(PAL_GetItemAmount(150), 1);
+    EXPECT_FALSE(PAL_SkillRefineGourdRecipe(kGourdCatGu, idxJincan, &wOut));
+
+    *gpGlobals = savedGlobals;
+    gConfig.fEnableSkillRedesign = fPrev;
+}

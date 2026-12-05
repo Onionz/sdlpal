@@ -290,6 +290,16 @@ static const ITEMSPEC g_rgItemSpecs[] = {
       0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 35, 1, 0, kPermStatNone, 0,
       NULL, L"药铺常见的驱蛇虫解毒矿石*解常规毒 2回合毒抗+35"
    },
+   {
+      84, kItemEffCurePoison, 20, FALSE, FALSE, FALSE, TRUE,
+      0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 35, 1, 0, kPermStatNone, 0,
+      NULL, L"辟邪驱瘴的辛辣大蒜*解常规毒 2回合毒抗+35"
+   },
+   {
+      85, kItemEffCurePoison, 40, FALSE, FALSE, FALSE, TRUE,
+      0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 35, 1, 0, kPermStatNone, 0,
+      NULL, L"民间镇煞驱尸毒的黑狗血*解常规毒 2回合毒抗+35"
+   },
 
    // =========================================================================
    // 8. 永久属性丹（精准 8 对 8，克制档位适配偷窃刷取）

@@ -1515,6 +1515,11 @@ PAL_InterpretInstruction(
       //
       // Transform collected enemies into items
       //
+      if (PAL_SkillRedesignEnabled())
+      {
+         PAL_PurpleGourdAlchemyMenu();
+         break;
+      }
       if (gpGlobals->wCollectValue > 0)
       {
          WCHAR s[256];
@@ -3135,8 +3140,14 @@ PAL_InterpretInstruction(
       //
       // Quit game
       //
-      if (gConfig.fIsWIN95)
+      if (PAL_StoryShouldUseHappyEnding())
+      {
+         PAL_PlayHappyEndingSequence();
+      }
+      else if (gConfig.fIsWIN95)
+      {
          PAL_EndingScreen();
+      }
       PAL_AdditionalCredits();
       PAL_Shutdown(0);
       break;

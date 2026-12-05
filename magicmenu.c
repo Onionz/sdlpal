@@ -34,6 +34,42 @@ static int     g_iNumMagic = 0;
 static int     g_iCurrentItem = 0;
 static WORD    g_wPlayerMP = 0;
 static WORD    g_wMagicMenuRole = 0;
+static BOOL    g_fMagicInBattle = TRUE;
+static INT     g_iMagicFilterIndex = 1;
+
+INT
+PAL_MagicMenuGetFilterCount(
+   WORD         wPlayerRole
+)
+{
+   return (PAL_SkillRedesignEnabled() && PAL_SkillIsRedesignedRole(wPlayerRole)) ? 6 : 2;
+}
+
+LPCWSTR
+PAL_MagicMenuGetFilterLabel(
+   WORD         wPlayerRole,
+   INT          iFilterIndex
+)
+{
+   switch (iFilterIndex)
+   {
+   case 0: return L"可用";
+   case 1: return L"全部";
+   case 2: return PAL_SkillGetSchoolShortName(wPlayerRole, 0);
+   case 3: return PAL_SkillGetSchoolShortName(wPlayerRole, 1);
+   case 4: return PAL_SkillGetSchoolShortName(wPlayerRole, 2);
+   case 5: return PAL_SkillGetSchoolShortName(wPlayerRole, 3);
+   default: return L"全部";
+   }
+}
+
+INT
+PAL_MagicMenuGetCurrentFilter(
+   VOID
+)
+{
+   return g_iMagicFilterIndex;
+}
 
 static LPCWSTR
 PAL_MagicMenuGetItemName(
@@ -156,6 +192,13 @@ PAL_MagicSelectionMenuUpdate(
    {
       return 0;
    }
+   else if (!g_fMagicInBattle && (g_InputState.dwKeyPress & kKeyInspect))
+   {
+      INT nFilters = PAL_MagicMenuGetFilterCount(g_wMagicMenuRole);
+      INT iNext = (g_iMagicFilterIndex + 1) % nFilters;
+      PAL_MagicSelectionMenuInitWithFilter(g_wMagicMenuRole, FALSE, 0, iNext);
+      item_delta = 0;
+   }
    else
    {
       item_delta = 0;
@@ -167,6 +210,19 @@ PAL_MagicSelectionMenuUpdate(
    if (g_iNumMagic <= 0)
    {
       PAL_CreateBoxWithShadow(PAL_XY(10, 42 + iBoxYOffset), iLinesPerPage - 1, 16, 1, FALSE, 0);
+      PAL_DrawText(L"（此分类暂无仙术，按Tab切换）", PAL_XY(38, 72 + iBoxYOffset),
+         DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+      if (!g_fMagicInBattle)
+      {
+         INT t, nFilters = PAL_MagicMenuGetFilterCount(g_wMagicMenuRole);
+         PAL_DrawText(L"Tab:", PAL_XY(12, 148), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+         for (t = 0; t < nFilters; t++)
+         {
+            BYTE bTabCol = (t == g_iMagicFilterIndex) ? MENUITEM_COLOR_CONFIRMED : MENUITEM_COLOR_INACTIVE;
+            PAL_DrawText(PAL_MagicMenuGetFilterLabel(g_wMagicMenuRole, t),
+               PAL_XY(52 + t * 44, 148), bTabCol, TRUE, FALSE, FALSE);
+         }
+      }
       if (g_InputState.dwKeyPress & (kKeyMenu | kKeySearch))
       {
          return 0;
@@ -472,6 +528,18 @@ PAL_MagicSelectionMenuUpdate(
       }
    }
 
+   if (!g_fMagicInBattle)
+   {
+      INT t, nFilters = PAL_MagicMenuGetFilterCount(g_wMagicMenuRole);
+      PAL_DrawText(L"Tab:", PAL_XY(12, 148), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+      for (t = 0; t < nFilters; t++)
+      {
+         BYTE bTabCol = (t == g_iMagicFilterIndex) ? MENUITEM_COLOR_CONFIRMED : MENUITEM_COLOR_INACTIVE;
+         PAL_DrawText(PAL_MagicMenuGetFilterLabel(g_wMagicMenuRole, t),
+            PAL_XY(52 + t * 44, 148), bTabCol, TRUE, FALSE, FALSE);
+      }
+   }
+
    if (g_InputState.dwKeyPress & kKeySearch)
    {
       if (rgMagicItem[g_iCurrentItem].fEnabled)
@@ -540,6 +608,15 @@ PAL_MagicSelectionMenuInitForSchool(
    g_iCurrentItem = 0;
    g_iNumMagic = 0;
    g_wMagicMenuRole = wPlayerRole;
+   g_fMagicInBattle = fInBattle;
+   if (iSchoolSlot >= 0)
+   {
+      g_iMagicFilterIndex = iSchoolSlot + 2;
+   }
+   else if (fInBattle)
+   {
+      g_iMagicFilterIndex = 1;
+   }
 
    g_wPlayerMP = gpGlobals->g.PlayerRoles.rgwMP[wPlayerRole];
 
@@ -668,6 +745,64 @@ PAL_MagicSelectionMenuInitForSchool(
    }
 }
 
+VOID
+PAL_MagicSelectionMenuInitWithFilter(
+   WORD         wPlayerRole,
+   BOOL         fInBattle,
+   WORD         wDefaultMagic,
+   INT          iFilterIndex
+)
+{
+   INT nFilters = PAL_MagicMenuGetFilterCount(wPlayerRole);
+   if (iFilterIndex < 0 || iFilterIndex >= nFilters)
+   {
+      iFilterIndex = 1;
+   }
+   g_iMagicFilterIndex = iFilterIndex;
+   g_fMagicInBattle = fInBattle;
+
+   if (iFilterIndex >= 2)
+   {
+      PAL_MagicSelectionMenuInitForSchool(wPlayerRole, fInBattle, wDefaultMagic, iFilterIndex - 2);
+      return;
+   }
+
+   PAL_MagicSelectionMenuInitForSchool(wPlayerRole, fInBattle, wDefaultMagic, -1);
+
+   if (!fInBattle && iFilterIndex == 0)
+   {
+      INT i, out = 0;
+      for (i = 0; i < g_iNumMagic; i++)
+      {
+         WORD wObj = rgMagicItem[i].wMagic;
+         BOOL fUsableOutside = FALSE;
+         if (PAL_SkillRedesignEnabled() && PAL_SkillIsExtObjectID(wObj))
+         {
+            const SKILLDEF *def = PAL_SkillGetDef(PAL_SkillIDFromObjectID(wObj));
+            fUsableOutside = (def != NULL && def->fUsableOutside);
+         }
+         else if (wObj < MAX_OBJECTS)
+         {
+            fUsableOutside = ((gpGlobals->g.rgObject[wObj].magic.wFlags & kMagicFlagUsableOutsideBattle) != 0);
+         }
+         if (fUsableOutside)
+         {
+            rgMagicItem[out++] = rgMagicItem[i];
+         }
+      }
+      g_iNumMagic = out;
+      g_iCurrentItem = 0;
+      for (i = 0; i < g_iNumMagic; i++)
+      {
+         if (rgMagicItem[i].wMagic == wDefaultMagic)
+         {
+            g_iCurrentItem = i;
+            break;
+         }
+      }
+   }
+}
+
 WORD
 PAL_MagicSelectionMenu(
    WORD         wPlayerRole,
@@ -697,7 +832,18 @@ PAL_MagicSelectionMenu(
    int             i;
    DWORD           dwTime;
 
-   PAL_MagicSelectionMenuInit(wPlayerRole, fInBattle, wDefaultMagic);
+   if (!fInBattle)
+   {
+      PAL_MagicSelectionMenuInitWithFilter(wPlayerRole, FALSE, wDefaultMagic, 0);
+      if (g_iNumMagic == 0)
+      {
+         PAL_MagicSelectionMenuInitWithFilter(wPlayerRole, FALSE, wDefaultMagic, 1);
+      }
+   }
+   else
+   {
+      PAL_MagicSelectionMenuInit(wPlayerRole, TRUE, wDefaultMagic);
+   }
    PAL_ClearKeyState();
 
    dwTime = SDL_GetTicks();

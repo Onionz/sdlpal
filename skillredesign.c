@@ -3429,14 +3429,16 @@ PAL_SkillGetEnemyGourdValuesByName(
 )
 {
    ENEMYGOURDVALUES res = { 0, 0, 0 };
-   int baseVal = (int)(wOrigCollectValue / 2);
+   int baseVal;
    BOOL fIsPoison, fIsGu;
 
-   if (wOrigCollectValue > 0 && baseVal < 1)
+   if (wOrigCollectValue == 0)
    {
-      baseVal = 1;
+      return res;
    }
-   if (baseVal == 0)
+
+   baseVal = (int)(wOrigCollectValue / 2);
+   if (baseVal < 1)
    {
       baseVal = 1;
    }
@@ -3483,6 +3485,18 @@ PAL_SkillGetEnemyGourdValuesByName(
    return res;
 }
 
+BOOL
+PAL_SkillHasPurpleGourd(
+   VOID
+)
+{
+   if (gpGlobals == NULL)
+   {
+      return FALSE;
+   }
+   return (PAL_CountItem(STORY_ITEM_PURPLE_GOURD) > 0);
+}
+
 VOID
 PAL_SkillOnEnemyKilled(
    WORD            wEnemyObjectID,
@@ -3491,17 +3505,21 @@ PAL_SkillOnEnemyKilled(
 )
 {
    ENEMYGOURDVALUES gv;
-   if (fIsBoss || wEnemyObjectID == 0)
+   if (fIsBoss || wEnemyObjectID == 0 || !PAL_SkillHasPurpleGourd())
    {
       return;
    }
 
    gv = PAL_SkillGetEnemyGourdValuesByName(PAL_GetWord(wEnemyObjectID), wOrigCollectValue);
+   if (gv.bYao == 0 && gv.bDu == 0 && gv.bGu == 0)
+   {
+      return;
+   }
    g_SkillSave.dwGourdYao += gv.bYao;
    g_SkillSave.dwGourdDu  += gv.bDu;
    g_SkillSave.dwGourdGu  += gv.bGu;
 
-   // Mirror Yao gourd gain into vanilla wCollectValue so existing alchemy items continue working.
+   // Mirror total gourd gain into vanilla wCollectValue for compatibility
    if (gpGlobals != NULL)
    {
       DWORD dwTotal = (DWORD)gpGlobals->wCollectValue + gv.bYao + gv.bDu + gv.bGu;
@@ -4421,6 +4439,1078 @@ PAL_SkillApplyRoleLevelUpGrowth(
    }
 }
 
+// ============================================================================
+// Smart Cast & Continuous Smart Auto-Battle Planner (v1.1)
+// ============================================================================
+
+static BOOL
+SMART_IsPartyMemberActable(
+   WORD            wRole
+)
+{
+   if (gpGlobals == NULL || wRole >= MAX_PLAYER_ROLES)
+   {
+      return FALSE;
+   }
+   if (gpGlobals->g.PlayerRoles.rgwHP[wRole] == 0)
+   {
+      return FALSE;
+   }
+   if (gpGlobals->rgPlayerStatus[wRole][kStatusSleep] > 0 ||
+       gpGlobals->rgPlayerStatus[wRole][kStatusConfused] > 0 ||
+       gpGlobals->rgPlayerStatus[wRole][kStatusParalyzed] > 0)
+   {
+      return FALSE;
+   }
+   return TRUE;
+}
+
+static BOOL
+SMART_IsSkillUsableNow(
+   SKILLID         id,
+   WORD            wRole
+)
+{
+   const SKILLDEF *def = PAL_SkillGetDef(id);
+   WORD wLevel;
+
+   if (def == NULL || gpGlobals == NULL || wRole >= MAX_PLAYER_ROLES)
+   {
+      return FALSE;
+   }
+   if (id == kSkillXY_JiuShen || def->tier == kSkillTierSpecial)
+   {
+      return FALSE;
+   }
+   wLevel = gpGlobals->g.PlayerRoles.rgwLevel[wRole];
+   if (wLevel == 0) wLevel = 1;
+   if (!PAL_SkillIsUnlocked(id, wLevel) ||
+       !PAL_SkillCheckProfPrereqs(id) ||
+       !PAL_SkillCheckWeaponReqForRole(wRole, def->weaponReq) ||
+       !PAL_SkillCanAfford(id, wRole))
+   {
+      return FALSE;
+   }
+   if (gpGlobals->rgPlayerStatus[wRole][kStatusSilence] > 0 &&
+       def->dmgAttr != kDmgAttrPhysical)
+   {
+      return FALSE;
+   }
+   if (PAL_SkillGetCostType(id) == kSkillCostShieldHP)
+   {
+      WORD wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wRole];
+      WORD wCost = PAL_SkillGetResourceCost(id, wLevel, wMaxHP);
+      DWORD dwPool = (DWORD)g_SkillBattle.wPlayerShield[wRole] + (DWORD)gpGlobals->g.PlayerRoles.rgwHP[wRole];
+      if (dwPool <= (DWORD)wCost + (DWORD)(wMaxHP / 4))
+      {
+         return FALSE;
+      }
+   }
+   return TRUE;
+}
+
+static WORD
+SMART_GetWeaponForSkillEval(
+   WORD            wRole,
+   const SKILLDEF *def
+)
+{
+   WORD wMain, wOff;
+   if (gpGlobals == NULL || wRole >= MAX_PLAYER_ROLES)
+   {
+      return 0;
+   }
+   wMain = gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][wRole];
+   wOff  = g_SkillSave.wOffhandWeapon[wRole];
+   if (def != NULL && def->weaponReq != kWeaponReqNone)
+   {
+      if (SKILL_WeaponMatchesReq(wMain, def->weaponReq))
+      {
+         return wMain;
+      }
+      if (SKILL_WeaponMatchesReq(wOff, def->weaponReq))
+      {
+         return wOff;
+      }
+   }
+   return wMain;
+}
+
+static BOOL
+SMART_RoleHasUsableRevive(
+   WORD            wRole
+)
+{
+   if (PAL_SkillRedesignEnabled() && PAL_SkillIsRedesignedRole(wRole))
+   {
+      SKILLID rgIDs[kSkillCount];
+      INT i, n = PAL_SkillListForRoleSchool(wRole, -1, TRUE, rgIDs, kSkillCount);
+      for (i = 0; i < n; i++)
+      {
+         const SKILLDEF *def = PAL_SkillGetDef(rgIDs[i]);
+         SKILLHEALRESULT hr;
+         if (def == NULL || def->tier != kSkillTierHeal || !SMART_IsSkillUsableNow(rgIDs[i], wRole))
+         {
+            continue;
+         }
+         PAL_SkillCalcHealSkill(rgIDs[i], 100, 100, 100, 100, 0, 100, 50, &hr);
+         if (hr.fRevive)
+         {
+            return TRUE;
+         }
+      }
+      return FALSE;
+   }
+   return FALSE;
+}
+
+static BOOL
+SMART_RoleHasUsableHeal(
+   WORD            wRole
+)
+{
+   if (PAL_SkillRedesignEnabled() && PAL_SkillIsRedesignedRole(wRole))
+   {
+      SKILLID rgIDs[kSkillCount];
+      INT i, n = PAL_SkillListForRoleSchool(wRole, -1, TRUE, rgIDs, kSkillCount);
+      for (i = 0; i < n; i++)
+      {
+         const SKILLDEF *def = PAL_SkillGetDef(rgIDs[i]);
+         SKILLHEALRESULT hr;
+         if (def == NULL || def->tier != kSkillTierHeal || !SMART_IsSkillUsableNow(rgIDs[i], wRole))
+         {
+            continue;
+         }
+         PAL_SkillCalcHealSkill(rgIDs[i], 100, 100, 100, 100, 50, 100, 50, &hr);
+         if (!hr.fRevive && hr.iHealAmount > 0)
+         {
+            return TRUE;
+         }
+      }
+      return FALSE;
+   }
+   if (gpGlobals->rgPlayerStatus[wRole][kStatusSilence] == 0)
+   {
+      INT i;
+      for (i = 0; i < MAX_PLAYER_MAGICS; i++)
+      {
+         WORD wObj = gpGlobals->g.PlayerRoles.rgwMagic[i][wRole];
+         WORD wMagNum;
+         if (wObj == 0 || wObj >= MAX_OBJECTS) continue;
+         wMagNum = gpGlobals->g.rgObject[wObj].magic.wMagicNumber;
+         if (gpGlobals->g.lprgMagic[wMagNum].wCostMP > 1 &&
+             gpGlobals->g.lprgMagic[wMagNum].wCostMP <= gpGlobals->g.PlayerRoles.rgwMP[wRole] &&
+             (SHORT)gpGlobals->g.lprgMagic[wMagNum].wBaseDamage < 0)
+         {
+            return TRUE;
+         }
+      }
+   }
+   return FALSE;
+}
+
+VOID
+PAL_SmartCastInitRoundState(
+   SMARTCASTROUNDSTATE *pState
+)
+{
+   INT e;
+   if (pState == NULL)
+   {
+      return;
+   }
+   memset(pState, 0, sizeof(*pState));
+   for (e = 0; e <= (INT)g_Battle.wMaxEnemyIndex && e < MAX_ENEMIES_IN_TEAM; e++)
+   {
+      if (g_Battle.rgEnemy[e].wObjectID != 0 && (SHORT)g_Battle.rgEnemy[e].e.wHealth > 0)
+      {
+         pState->rgiEnemyVirtualHP[e] = (INT)g_Battle.rgEnemy[e].e.wHealth;
+      }
+   }
+}
+
+SMARTCASTDANGER
+PAL_SmartCastCheckDanger(
+   LPCWSTR             *ppszOutReason
+)
+{
+   INT i, nDowned = 0, nCritical = 0, nInjured = 0;
+   BOOL fAnyoneCanRevive = FALSE, fAnyoneCanHeal = FALSE;
+
+   if (ppszOutReason != NULL) *ppszOutReason = NULL;
+   if (gpGlobals == NULL)
+   {
+      return kSmartDangerNone;
+   }
+
+   for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex && i < MAX_PLAYERS_IN_PARTY; i++)
+   {
+      WORD wRole = gpGlobals->rgParty[i].wPlayerRole;
+      WORD wHP, wMaxHP;
+      if (wRole >= MAX_PLAYER_ROLES) continue;
+      wHP = gpGlobals->g.PlayerRoles.rgwHP[wRole];
+      wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wRole];
+
+      if (wHP == 0)
+      {
+         nDowned++;
+      }
+      else if (wMaxHP > 0)
+      {
+         if ((DWORD)wHP * 100 <= (DWORD)wMaxHP * 25)
+         {
+            nCritical++;
+            nInjured++;
+         }
+         else if ((DWORD)wHP * 100 <= (DWORD)wMaxHP * 45)
+         {
+            nInjured++;
+         }
+      }
+
+      if (SMART_IsPartyMemberActable(wRole))
+      {
+         if (SMART_RoleHasUsableRevive(wRole)) fAnyoneCanRevive = TRUE;
+         if (SMART_RoleHasUsableHeal(wRole))   fAnyoneCanHeal = TRUE;
+      }
+   }
+
+   if (nDowned >= 2)
+   {
+      if (ppszOutReason) *ppszOutReason = L"遇险暂停：2名以上队友倒地！";
+      return kSmartDangerMultiDown;
+   }
+   if (nDowned == 1 && !fAnyoneCanRevive)
+   {
+      if (ppszOutReason) *ppszOutReason = L"遇险暂停：队友倒地且无人能复活！";
+      return kSmartDangerUnrevivableDown;
+   }
+   if ((nCritical >= 1 || nInjured >= 2) && !fAnyoneCanHeal)
+   {
+      if (ppszOutReason) *ppszOutReason = L"遇险暂停：血线危急且无人可治疗！";
+      return kSmartDangerCriticalNoHeal;
+   }
+
+   return kSmartDangerNone;
+}
+
+static INT
+SMART_CalcNormalAttackDamageToEnemy(
+   WORD            wRole,
+   INT             iEnemyIdx
+)
+{
+   WORD wAtk = PAL_GetPlayerAttackStrength(wRole);
+   WORD wDef = g_Battle.rgEnemy[iEnemyIdx].e.wDefense + (g_Battle.rgEnemy[iEnemyIdx].e.wLevel + 6) * 4;
+   WORD wPhysRes = g_Battle.rgEnemy[iEnemyIdx].e.wPhysicalResistance;
+   INT iDmg;
+
+   if (wPhysRes >= 100)
+   {
+      return 0;
+   }
+   iDmg = PAL_SkillCalcBaseDamage(wAtk, wDef);
+   if (wPhysRes > 0)
+   {
+      iDmg /= (INT)wPhysRes;
+   }
+   if (PAL_SkillRedesignEnabled() && PAL_SkillHasWineBuff(wRole))
+   {
+      iDmg = PAL_SkillApplyWineBuffBonus(iDmg, wRole);
+   }
+   if (gpGlobals->rgPlayerStatus[wRole][kStatusBravery] > 0)
+   {
+      iDmg = (iDmg * 3) / 2;
+   }
+   return (iDmg < 1) ? 1 : iDmg;
+}
+
+static BOOL
+SMART_RoleHasControlAilment(
+   WORD            wRole
+)
+{
+   return (gpGlobals->rgPlayerStatus[wRole][kStatusSleep] > 0 ||
+           gpGlobals->rgPlayerStatus[wRole][kStatusConfused] > 0 ||
+           gpGlobals->rgPlayerStatus[wRole][kStatusParalyzed] > 0);
+}
+
+static BOOL
+SMART_SkillCanCurePoison(
+   SKILLID         id
+)
+{
+   return (id == kSkillAN_HealLingxue ||
+           id == kSkillLE_HealYuanling ||
+           id == kSkillAN_HealYuanling);
+}
+
+static BOOL
+SMART_RoleHasCurableSeverePoison(
+   WORD            wRole
+)
+{
+   INT index, i;
+   WORD wHP, wMaxHP;
+   INT ratio;
+
+   if (gpGlobals == NULL || wRole >= MAX_PLAYER_ROLES)
+   {
+      return FALSE;
+   }
+   for (index = 0; index <= gpGlobals->wMaxPartyMemberIndex && index < MAX_PLAYERS_IN_PARTY; index++)
+   {
+      if (gpGlobals->rgParty[index].wPlayerRole == wRole)
+      {
+         break;
+      }
+   }
+   if (index > gpGlobals->wMaxPartyMemberIndex || index >= MAX_PLAYERS_IN_PARTY)
+   {
+      return FALSE;
+   }
+
+   wHP = gpGlobals->g.PlayerRoles.rgwHP[wRole];
+   wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wRole];
+   ratio = (wMaxHP > 0) ? (INT)(((DWORD)wHP * 1000) / (DWORD)wMaxHP) : 1000;
+
+   for (i = 0; i < MAX_POISONS; i++)
+   {
+      WORD wPoisonObj = gpGlobals->rgPoisonStatus[i][index].wPoisonID;
+      WORD wPoisonLv;
+      if (wPoisonObj == 0 || wPoisonObj >= MAX_OBJECTS)
+      {
+         continue;
+      }
+      wPoisonLv = gpGlobals->g.rgObject[wPoisonObj].poison.wPoisonLevel;
+      if (wPoisonLv >= 99 || wPoisonLv > 3)
+      {
+         continue;
+      }
+      if ((wPoisonLv >= 3 && ratio <= 600) || ratio <= 450)
+      {
+         return TRUE;
+      }
+   }
+   return FALSE;
+}
+
+VOID
+PAL_SmartCastPlanForPlayer(
+   WORD                 wPartyIndex,
+   SMARTCASTROUNDSTATE *pState,
+   SMARTCASTACTION     *pOutAction
+)
+{
+   WORD wRole, wLevel;
+   SKILLID rgIDs[kSkillCount];
+   INT nSkills = 0;
+   INT i, e;
+
+   if (pOutAction == NULL)
+   {
+      return;
+   }
+   pOutAction->wActionType = kBattleActionAttack;
+   pOutAction->wObjectID   = 0;
+   pOutAction->sTarget     = 0;
+
+   if (gpGlobals == NULL || pState == NULL || wPartyIndex > gpGlobals->wMaxPartyMemberIndex)
+   {
+      return;
+   }
+
+   wRole = gpGlobals->rgParty[wPartyIndex].wPlayerRole;
+   if (wRole >= MAX_PLAYER_ROLES)
+   {
+      return;
+   }
+   wLevel = gpGlobals->g.PlayerRoles.rgwLevel[wRole];
+   if (wLevel == 0) wLevel = 1;
+
+   if (PAL_SkillRedesignEnabled() && PAL_SkillIsRedesignedRole(wRole))
+   {
+      nSkills = PAL_SkillListForRoleSchool(wRole, -1, TRUE, rgIDs, kSkillCount);
+
+      // Priority 1: Revive downed ally not yet claimed this round
+      for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex && i < MAX_PLAYERS_IN_PARTY; i++)
+      {
+         WORD wTRole = gpGlobals->rgParty[i].wPlayerRole;
+         if (wTRole < MAX_PLAYER_ROLES &&
+             gpGlobals->g.PlayerRoles.rgwHP[wTRole] == 0 &&
+             !pState->rgfAllyRevived[i])
+         {
+            SKILLID bestRev = kSkillCount;
+            INT bestHeal = -1;
+            INT k;
+            for (k = 0; k < nSkills; k++)
+            {
+               const SKILLDEF *def = PAL_SkillGetDef(rgIDs[k]);
+               SKILLHEALRESULT hr;
+               if (def == NULL || def->tier != kSkillTierHeal || !SMART_IsSkillUsableNow(rgIDs[k], wRole))
+               {
+                  continue;
+               }
+               PAL_SkillCalcHealSkill(rgIDs[k],
+                  PAL_GetPlayerMagicStrength(wRole), PAL_GetPlayerDefense(wRole),
+                  PAL_GetPlayerDexterity(wRole), PAL_GetPlayerFleeRate(wRole),
+                  0, gpGlobals->g.PlayerRoles.rgwMaxHP[wTRole], 50, &hr);
+               if (hr.fRevive && hr.iHealAmount > bestHeal)
+               {
+                  bestHeal = hr.iHealAmount;
+                  bestRev = rgIDs[k];
+               }
+            }
+            if (bestRev < kSkillCount)
+            {
+               pState->rgfAllyRevived[i] = TRUE;
+               pOutAction->wActionType = kBattleActionMagic;
+               pOutAction->wObjectID = PAL_SkillObjectIDFromID(bestRev);
+               pOutAction->sTarget = (SHORT)i;
+               return;
+            }
+         }
+      }
+
+      // Priority 2: Emergency Heal (anyone <= 25% HP OR >= 2 allies <= 45% HP)
+      {
+         INT nCrit = 0, nLow = 0, iLowestIdx = -1;
+         INT iLowestRatio = 1001;
+
+         for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex && i < MAX_PLAYERS_IN_PARTY; i++)
+         {
+            WORD wTRole = gpGlobals->rgParty[i].wPlayerRole;
+            WORD wTHP, wTMaxHP;
+            INT ratio;
+            if (wTRole >= MAX_PLAYER_ROLES || pState->rgfAllyHealed[i]) continue;
+            wTHP = gpGlobals->g.PlayerRoles.rgwHP[wTRole];
+            wTMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wTRole];
+            if (wTHP == 0 || wTMaxHP == 0) continue;
+
+            ratio = (INT)(((DWORD)wTHP * 1000) / (DWORD)wTMaxHP);
+            if (ratio <= 250) nCrit++;
+            if (ratio <= 450) nLow++;
+            if (ratio < iLowestRatio)
+            {
+               iLowestRatio = ratio;
+               iLowestIdx = i;
+            }
+         }
+
+         if (nCrit >= 1 || nLow >= 2)
+         {
+            SKILLID bestPartyHeal = kSkillCount, bestSingleHeal = kSkillCount;
+            INT bestPartyAmt = -1, bestSingleAmt = -1;
+            WORD wTargetRole = (iLowestIdx >= 0) ? gpGlobals->rgParty[iLowestIdx].wPlayerRole : wRole;
+            WORD wMag = PAL_GetPlayerMagicStrength(wRole);
+            WORD wDef = PAL_GetPlayerDefense(wRole);
+            WORD wDex = PAL_GetPlayerDexterity(wRole);
+            WORD wLuck = PAL_GetPlayerFleeRate(wRole);
+            INT k;
+
+            for (k = 0; k < nSkills; k++)
+            {
+               const SKILLDEF *def = PAL_SkillGetDef(rgIDs[k]);
+               SKILLHEALRESULT hr;
+               if (def == NULL || def->tier != kSkillTierHeal || !SMART_IsSkillUsableNow(rgIDs[k], wRole))
+               {
+                  continue;
+               }
+               PAL_SkillCalcHealSkill(rgIDs[k], wMag, wDef, wDex, wLuck,
+                  gpGlobals->g.PlayerRoles.rgwHP[wTargetRole],
+                  gpGlobals->g.PlayerRoles.rgwMaxHP[wTargetRole], 50, &hr);
+               if (hr.fRevive || hr.iHealAmount <= 0)
+               {
+                  continue;
+               }
+               if (def->fApplyToAll)
+               {
+                  if (hr.iHealAmount > bestPartyAmt)
+                  {
+                     bestPartyAmt = hr.iHealAmount;
+                     bestPartyHeal = rgIDs[k];
+                  }
+               }
+               else
+               {
+                  if (hr.iHealAmount > bestSingleAmt)
+                  {
+                     bestSingleAmt = hr.iHealAmount;
+                     bestSingleHeal = rgIDs[k];
+                  }
+               }
+            }
+
+            if (nLow >= 2 && bestPartyHeal < kSkillCount)
+            {
+               for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex && i < MAX_PLAYERS_IN_PARTY; i++)
+               {
+                  WORD wTR = gpGlobals->rgParty[i].wPlayerRole;
+                  if (wTR < MAX_PLAYER_ROLES && gpGlobals->g.PlayerRoles.rgwHP[wTR] > 0 &&
+                      gpGlobals->g.PlayerRoles.rgwHP[wTR] < gpGlobals->g.PlayerRoles.rgwMaxHP[wTR])
+                  {
+                     pState->rgfAllyHealed[i] = TRUE;
+                  }
+               }
+               pOutAction->wActionType = kBattleActionMagic;
+               pOutAction->wObjectID = PAL_SkillObjectIDFromID(bestPartyHeal);
+               pOutAction->sTarget = -1;
+               return;
+            }
+            if (bestSingleHeal < kSkillCount && iLowestIdx >= 0)
+            {
+               pState->rgfAllyHealed[iLowestIdx] = TRUE;
+               pOutAction->wActionType = kBattleActionMagic;
+               pOutAction->wObjectID = PAL_SkillObjectIDFromID(bestSingleHeal);
+               pOutAction->sTarget = (SHORT)iLowestIdx;
+               return;
+            }
+            if (bestPartyHeal < kSkillCount)
+            {
+               for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex && i < MAX_PLAYERS_IN_PARTY; i++)
+               {
+                  WORD wTR = gpGlobals->rgParty[i].wPlayerRole;
+                  if (wTR < MAX_PLAYER_ROLES && gpGlobals->g.PlayerRoles.rgwHP[wTR] > 0 &&
+                      gpGlobals->g.PlayerRoles.rgwHP[wTR] < gpGlobals->g.PlayerRoles.rgwMaxHP[wTR])
+                  {
+                     pState->rgfAllyHealed[i] = TRUE;
+                  }
+               }
+               pOutAction->wActionType = kBattleActionMagic;
+               pOutAction->wObjectID = PAL_SkillObjectIDFromID(bestPartyHeal);
+               pOutAction->sTarget = -1;
+               return;
+            }
+         }
+      }
+
+      // Priority 3: Cleanse critical hard control ailments or severe curable poison
+      {
+         INT iCleanseTarget = -1;
+         INT iCleanseScore = 0;
+         BOOL fNeedControl = FALSE, fNeedPoison = FALSE;
+
+         for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex && i < MAX_PLAYERS_IN_PARTY; i++)
+         {
+            WORD wTR = gpGlobals->rgParty[i].wPlayerRole;
+            INT score = 0;
+            BOOL fCtrl = FALSE, fPois = FALSE;
+            if (wTR >= MAX_PLAYER_ROLES || pState->rgfAllyCleansed[i] ||
+                gpGlobals->g.PlayerRoles.rgwHP[wTR] == 0)
+            {
+               continue;
+            }
+            if (SMART_RoleHasControlAilment(wTR))
+            {
+               score = 20;
+               fCtrl = TRUE;
+            }
+            else if (SMART_RoleHasCurableSeverePoison(wTR))
+            {
+               score = 10;
+               fPois = TRUE;
+            }
+            if (score > iCleanseScore)
+            {
+               iCleanseScore = score;
+               iCleanseTarget = i;
+               fNeedControl = fCtrl;
+               fNeedPoison = fPois;
+            }
+         }
+
+         if (iCleanseTarget >= 0)
+         {
+            SKILLID bestCleanse = kSkillCount;
+            WORD wBestCost = 0xFFFF;
+            INT k;
+            for (k = 0; k < nSkills; k++)
+            {
+               const SKILLDEF *def = PAL_SkillGetDef(rgIDs[k]);
+               SKILLHEALRESULT hr;
+               WORD wCost;
+               if (def == NULL || def->tier != kSkillTierHeal || !SMART_IsSkillUsableNow(rgIDs[k], wRole))
+               {
+                  continue;
+               }
+               PAL_SkillCalcHealSkill(rgIDs[k], 100, 100, 100, 100, 50, 100, 50, &hr);
+               if (hr.fRevive || !hr.fCleanse)
+               {
+                  continue;
+               }
+               if (!fNeedControl && fNeedPoison && !SMART_SkillCanCurePoison(rgIDs[k]))
+               {
+                  continue;
+               }
+               wCost = PAL_SkillGetResourceCost(rgIDs[k], wLevel, gpGlobals->g.PlayerRoles.rgwMaxHP[wRole]);
+               if (wCost < wBestCost)
+               {
+                  wBestCost = wCost;
+                  bestCleanse = rgIDs[k];
+               }
+            }
+            if (bestCleanse < kSkillCount)
+            {
+               const SKILLDEF *cdef = PAL_SkillGetDef(bestCleanse);
+               if (cdef->fApplyToAll)
+               {
+                  for (i = 0; i <= gpGlobals->wMaxPartyMemberIndex && i < MAX_PLAYERS_IN_PARTY; i++)
+                  {
+                     pState->rgfAllyCleansed[i] = TRUE;
+                  }
+                  pOutAction->sTarget = -1;
+               }
+               else
+               {
+                  pState->rgfAllyCleansed[iCleanseTarget] = TRUE;
+                  pOutAction->sTarget = (SHORT)iCleanseTarget;
+               }
+               pOutAction->wActionType = kBattleActionMagic;
+               pOutAction->wObjectID = PAL_SkillObjectIDFromID(bestCleanse);
+               return;
+            }
+         }
+      }
+
+      // Priority 4: Optimal Damage (reuse skillredesign real math + virtual enemy HP)
+      {
+         INT nAliveEnemies = 0;
+         INT iFirstAlive = 0;
+         INT iTotalVirtualHP = 0;
+         INT rgiNormalDmg[MAX_ENEMIES_IN_TEAM];
+         INT iNormalBestEffDmg = 0;
+         SHORT sNormalBestTarget = 0;
+         BOOL fNormalAttackAll = PAL_PlayerCanAttackAll(wRole);
+         BOOL fNormalClearsAll = FALSE;
+
+         SKILLID bestSkill = kSkillCount;
+         SHORT sBestSkillTarget = 0;
+         INT iBestSkillEffDmg = -1;
+         WORD wBestSkillCost = 0xFFFF;
+         INT rgiBestSkillEnemyDmg[MAX_ENEMIES_IN_TEAM];
+         INT k;
+
+         memset(rgiNormalDmg, 0, sizeof(rgiNormalDmg));
+         memset(rgiBestSkillEnemyDmg, 0, sizeof(rgiBestSkillEnemyDmg));
+
+         for (e = 0; e <= (INT)g_Battle.wMaxEnemyIndex && e < MAX_ENEMIES_IN_TEAM; e++)
+         {
+            if (g_Battle.rgEnemy[e].wObjectID != 0 && pState->rgiEnemyVirtualHP[e] > 0)
+            {
+               INT d = SMART_CalcNormalAttackDamageToEnemy(wRole, e);
+               rgiNormalDmg[e] = d;
+               if (nAliveEnemies == 0) iFirstAlive = e;
+               nAliveEnemies++;
+               iTotalVirtualHP += pState->rgiEnemyVirtualHP[e];
+            }
+         }
+
+         if (nAliveEnemies == 0)
+         {
+            // All enemies already virtually killed; pick any alive enemy for normal attack cleanup
+            for (e = 0; e <= (INT)g_Battle.wMaxEnemyIndex && e < MAX_ENEMIES_IN_TEAM; e++)
+            {
+               if (g_Battle.rgEnemy[e].wObjectID != 0 && (SHORT)g_Battle.rgEnemy[e].e.wHealth > 0)
+               {
+                  pOutAction->wActionType = kBattleActionAttack;
+                  pOutAction->wObjectID = 0;
+                  pOutAction->sTarget = fNormalAttackAll ? -1 : (SHORT)e;
+                  return;
+               }
+            }
+            return;
+         }
+
+         if (fNormalAttackAll)
+         {
+            for (e = 0; e <= (INT)g_Battle.wMaxEnemyIndex && e < MAX_ENEMIES_IN_TEAM; e++)
+            {
+               if (pState->rgiEnemyVirtualHP[e] > 0)
+               {
+                  INT cap = (rgiNormalDmg[e] < pState->rgiEnemyVirtualHP[e]) ? rgiNormalDmg[e] : pState->rgiEnemyVirtualHP[e];
+                  iNormalBestEffDmg += cap;
+               }
+            }
+            sNormalBestTarget = -1;
+            fNormalClearsAll = (iNormalBestEffDmg >= iTotalVirtualHP);
+         }
+         else
+         {
+            INT bestTieHP = 0x7FFFFFFF;
+            sNormalBestTarget = (SHORT)iFirstAlive;
+            for (e = 0; e <= (INT)g_Battle.wMaxEnemyIndex && e < MAX_ENEMIES_IN_TEAM; e++)
+            {
+               if (pState->rgiEnemyVirtualHP[e] > 0)
+               {
+                  INT cap = (rgiNormalDmg[e] < pState->rgiEnemyVirtualHP[e]) ? rgiNormalDmg[e] : pState->rgiEnemyVirtualHP[e];
+                  if (cap > iNormalBestEffDmg ||
+                      (cap == iNormalBestEffDmg && pState->rgiEnemyVirtualHP[e] < bestTieHP))
+                  {
+                     iNormalBestEffDmg = cap;
+                     bestTieHP = pState->rgiEnemyVirtualHP[e];
+                     sNormalBestTarget = (SHORT)e;
+                  }
+               }
+            }
+            fNormalClearsAll = (nAliveEnemies == 1 && rgiNormalDmg[sNormalBestTarget] >= pState->rgiEnemyVirtualHP[sNormalBestTarget]);
+         }
+
+         if (!fNormalClearsAll)
+         {
+            BOOL fHasBravery = (gpGlobals->rgPlayerStatus[wRole][kStatusBravery] > 0);
+            WORD wMaxHP = gpGlobals->g.PlayerRoles.rgwMaxHP[wRole];
+
+            for (k = 0; k < nSkills; k++)
+            {
+               const SKILLDEF *def = PAL_SkillGetDef(rgIDs[k]);
+               WORD wEvalWep, wAtk, wMag, wDef, wDex, wLuck, wCost;
+               INT rgiDmg[MAX_ENEMIES_IN_TEAM];
+               INT iEffTotal = 0;
+               SHORT sCandTarget = -1;
+
+               if (def == NULL || !def->fToEnemy ||
+                   def->tier == kSkillTierHeal || def->tier == kSkillTierBuff || def->tier == kSkillTierSpecial ||
+                   rgIDs[k] == kSkillXY_JiuShen)
+               {
+                  continue;
+               }
+               if (!SMART_IsSkillUsableNow(rgIDs[k], wRole))
+               {
+                  continue;
+               }
+
+               wEvalWep = SMART_GetWeaponForSkillEval(wRole, def);
+               PAL_SkillGetRoleStatsWithWeapon(wRole, wEvalWep, &wAtk, &wMag, &wDef, &wDex, &wLuck);
+               wCost = PAL_SkillGetResourceCost(rgIDs[k], wLevel, wMaxHP);
+               memset(rgiDmg, 0, sizeof(rgiDmg));
+
+               for (e = 0; e <= (INT)g_Battle.wMaxEnemyIndex && e < MAX_ENEMIES_IN_TEAM; e++)
+               {
+                  SKILLDAMAGERESULT dr;
+                  WORD wEnemyObj = g_Battle.rgEnemy[e].wObjectID;
+                  WORD wEnemyDef, wEnemyHP, wEnemyMaxHP;
+                  BOOL fEnemyBoss;
+                  INT totalPerEnemy;
+
+                  if (wEnemyObj == 0 || pState->rgiEnemyVirtualHP[e] <= 0)
+                  {
+                     continue;
+                  }
+                  wEnemyDef = g_Battle.rgEnemy[e].e.wDefense + (g_Battle.rgEnemy[e].e.wLevel + 6) * 4;
+                  wEnemyHP = (WORD)pState->rgiEnemyVirtualHP[e];
+                  wEnemyMaxHP = PAL_ItemGetBattleSlotMaxHP(e, wEnemyObj);
+                  if (wEnemyMaxHP < wEnemyHP) wEnemyMaxHP = wEnemyHP;
+                  fEnemyBoss = PAL_BattleEnemyIsBoss(e);
+
+                  PAL_SkillCalcAttackSkill(rgIDs[k], wLevel,
+                     wAtk, wMag, wDef, wDex, wLuck, fHasBravery,
+                     wEnemyDef, wEnemyHP, wEnemyMaxHP,
+                     g_Battle.rgEnemy[e].e.wElemResistance,
+                     g_Battle.rgEnemy[e].e.wPoisonResistance,
+                     g_Battle.rgEnemy[e].e.wPhysicalResistance,
+                     PAL_SkillGetEnemyHolyTag(wEnemyObj),
+                     fEnemyBoss, 50, &dr);
+
+                  totalPerEnemy = dr.iDamage * dr.iDualHitCount + dr.iExtraPercentDamage;
+                  if (totalPerEnemy < 0) totalPerEnemy = 0;
+                  rgiDmg[e] = totalPerEnemy;
+               }
+
+               if (def->fApplyToAll)
+               {
+                  for (e = 0; e <= (INT)g_Battle.wMaxEnemyIndex && e < MAX_ENEMIES_IN_TEAM; e++)
+                  {
+                     if (pState->rgiEnemyVirtualHP[e] > 0)
+                     {
+                        INT cap = (rgiDmg[e] < pState->rgiEnemyVirtualHP[e]) ? rgiDmg[e] : pState->rgiEnemyVirtualHP[e];
+                        iEffTotal += cap;
+                     }
+                  }
+                  sCandTarget = -1;
+               }
+               else
+               {
+                  INT bestRaw = -1;
+                  INT bestTieHP = 0x7FFFFFFF;
+                  for (e = 0; e <= (INT)g_Battle.wMaxEnemyIndex && e < MAX_ENEMIES_IN_TEAM; e++)
+                  {
+                     if (pState->rgiEnemyVirtualHP[e] > 0)
+                     {
+                        INT cap = (rgiDmg[e] < pState->rgiEnemyVirtualHP[e]) ? rgiDmg[e] : pState->rgiEnemyVirtualHP[e];
+                        if (cap > iEffTotal ||
+                            (cap == iEffTotal && (rgiDmg[e] > bestRaw ||
+                             (rgiDmg[e] == bestRaw && pState->rgiEnemyVirtualHP[e] < bestTieHP))))
+                        {
+                           iEffTotal = cap;
+                           bestRaw = rgiDmg[e];
+                           bestTieHP = pState->rgiEnemyVirtualHP[e];
+                           sCandTarget = (SHORT)e;
+                        }
+                     }
+                  }
+               }
+
+               if (iEffTotal > iBestSkillEffDmg ||
+                   (iEffTotal == iBestSkillEffDmg && iEffTotal > 0 && wCost < wBestSkillCost))
+               {
+                  iBestSkillEffDmg = iEffTotal;
+                  wBestSkillCost = wCost;
+                  bestSkill = rgIDs[k];
+                  sBestSkillTarget = sCandTarget;
+                  memcpy(rgiBestSkillEnemyDmg, rgiDmg, sizeof(rgiDmg));
+               }
+            }
+         }
+
+         if (!fNormalClearsAll && bestSkill < kSkillCount && iBestSkillEffDmg > iNormalBestEffDmg)
+         {
+            pOutAction->wActionType = kBattleActionMagic;
+            pOutAction->wObjectID = PAL_SkillObjectIDFromID(bestSkill);
+            pOutAction->sTarget = sBestSkillTarget;
+            if (sBestSkillTarget == -1)
+            {
+               for (e = 0; e <= (INT)g_Battle.wMaxEnemyIndex && e < MAX_ENEMIES_IN_TEAM; e++)
+               {
+                  pState->rgiEnemyVirtualHP[e] -= rgiBestSkillEnemyDmg[e];
+                  if (pState->rgiEnemyVirtualHP[e] < 0) pState->rgiEnemyVirtualHP[e] = 0;
+               }
+            }
+            else if (sBestSkillTarget >= 0 && sBestSkillTarget < MAX_ENEMIES_IN_TEAM)
+            {
+               pState->rgiEnemyVirtualHP[sBestSkillTarget] -= rgiBestSkillEnemyDmg[sBestSkillTarget];
+               if (pState->rgiEnemyVirtualHP[sBestSkillTarget] < 0) pState->rgiEnemyVirtualHP[sBestSkillTarget] = 0;
+            }
+            return;
+         }
+
+         // Fallback to normal attack (also used when normal attack kills cleanly)
+         pOutAction->wActionType = kBattleActionAttack;
+         pOutAction->wObjectID = 0;
+         pOutAction->sTarget = sNormalBestTarget;
+         if (sNormalBestTarget == -1)
+         {
+            for (e = 0; e <= (INT)g_Battle.wMaxEnemyIndex && e < MAX_ENEMIES_IN_TEAM; e++)
+            {
+               pState->rgiEnemyVirtualHP[e] -= rgiNormalDmg[e];
+               if (pState->rgiEnemyVirtualHP[e] < 0) pState->rgiEnemyVirtualHP[e] = 0;
+            }
+         }
+         else if (sNormalBestTarget >= 0 && sNormalBestTarget < MAX_ENEMIES_IN_TEAM)
+         {
+            pState->rgiEnemyVirtualHP[sNormalBestTarget] -= rgiNormalDmg[sNormalBestTarget];
+            if (pState->rgiEnemyVirtualHP[sNormalBestTarget] < 0) pState->rgiEnemyVirtualHP[sNormalBestTarget] = 0;
+         }
+         return;
+      }
+   }
+
+   // Vanilla mode fallback: pick highest safe offensive spell (never wCostMP==1 / summon / item) or attack
+   {
+      WORD wBestMagic = 0;
+      INT iBestScore = 0;
+      SHORT sTarget = 0;
+
+      for (e = 0; e <= (INT)g_Battle.wMaxEnemyIndex && e < MAX_ENEMIES_IN_TEAM; e++)
+      {
+         if (g_Battle.rgEnemy[e].wObjectID != 0 && pState->rgiEnemyVirtualHP[e] > 0)
+         {
+            sTarget = (SHORT)e;
+            break;
+         }
+      }
+
+      if (gpGlobals->rgPlayerStatus[wRole][kStatusSilence] == 0)
+      {
+         for (i = 0; i < MAX_PLAYER_MAGICS; i++)
+         {
+            WORD wObj = gpGlobals->g.PlayerRoles.rgwMagic[i][wRole];
+            WORD wMagNum;
+            SHORT sBase;
+            if (wObj == 0 || wObj >= MAX_OBJECTS) continue;
+            wMagNum = gpGlobals->g.rgObject[wObj].magic.wMagicNumber;
+            sBase = (SHORT)gpGlobals->g.lprgMagic[wMagNum].wBaseDamage;
+            if (gpGlobals->g.lprgMagic[wMagNum].wCostMP <= 1 ||
+                gpGlobals->g.lprgMagic[wMagNum].wCostMP > gpGlobals->g.PlayerRoles.rgwMP[wRole] ||
+                sBase <= 0 ||
+                !(gpGlobals->g.rgObject[wObj].magic.wFlags & kMagicFlagUsableInBattle) ||
+                !(gpGlobals->g.rgObject[wObj].magic.wFlags & kMagicFlagUsableToEnemy))
+            {
+               continue;
+            }
+            if (sBase > iBestScore)
+            {
+               iBestScore = sBase;
+               wBestMagic = wObj;
+            }
+         }
+      }
+
+      if (wBestMagic != 0)
+      {
+         pOutAction->wActionType = kBattleActionMagic;
+         pOutAction->wObjectID = wBestMagic;
+         pOutAction->sTarget = (gpGlobals->g.rgObject[wBestMagic].magic.wFlags & kMagicFlagApplyToAll) ? -1 : sTarget;
+      }
+      else
+      {
+         pOutAction->wActionType = kBattleActionAttack;
+         pOutAction->wObjectID = 0;
+         pOutAction->sTarget = PAL_PlayerCanAttackAll(wRole) ? -1 : sTarget;
+      }
+   }
+}
+
+// ============================================================================
+// Purple-Gold Gourd 3D Alchemy Recipes & Refinement (v1.1)
+// ============================================================================
+
+static const GOURDRECIPE c_rgGourdRecipes[] =
+{
+   // 妖灵葫 -> 炼丹药 / 补品 / 基础永久丹
+   { kGourdCatYao,   3,  99, L"止血草",     L"低" },
+   { kGourdCatYao,   4, 104, L"鼠儿果",     L"低" },
+   { kGourdCatYao,   8, 100, L"行军丹",     L"低" },
+   { kGourdCatYao,  14, 101, L"金创药",     L"中" },
+   { kGourdCatYao,  16, 107, L"灵山仙芝",   L"中" },
+   { kGourdCatYao,  25, 111, L"灵葫仙丹",   L"特" },
+   { kGourdCatYao,  35, 103, L"紫菁玉蓉膏", L"高" },
+   { kGourdCatYao,  35, 109, L"天仙玉露",   L"高" },
+   { kGourdCatYao,  80, 113, L"女娲石",     L"顶" },
+   { kGourdCatYao,  80, 112, L"试炼果",     L"顶" },
+
+   // 毒灵葫 -> 炼毒物 / 毒镖 / 解毒药
+   { kGourdCatDu,    4,  87, L"雄黄",       L"低" },
+   { kGourdCatDu,    6, 115, L"蜂巢",       L"低" },
+   { kGourdCatDu,   12, 119, L"毒蟾卵",     L"中" },
+   { kGourdCatDu,   16, 130, L"腹蛇涎",     L"中" },
+   { kGourdCatDu,   22, 157, L"毒龙砂",     L"中" },
+   { kGourdCatDu,   28, 159, L"缠魂丝",     L"高" },
+   { kGourdCatDu,   45, 278, L"毒龙胆",     L"高" },
+   { kGourdCatDu,   55, 136, L"九阴散",     L"顶" },
+
+   // 蛊灵葫 -> 炼蛊虫（含顶级高阈值兑换金蚕王）
+   { kGourdCatGu,    6, 148, L"蛊",         L"低" },
+   { kGourdCatGu,   15, 144, L"隐蛊",       L"中" },
+   { kGourdCatGu,   18, 147, L"冰蚕蛊",     L"中" },
+   { kGourdCatGu,   30, 152, L"傀儡虫",     L"中" },
+   { kGourdCatGu,   65, 149, L"赤血蚕",     L"高" },
+   { kGourdCatGu,   85, 145, L"灵蛊",       L"高" },
+   { kGourdCatGu,  180, 150, L"金蚕王",     L"顶" },
+};
+
+DWORD
+PAL_SkillGetGourdPool(
+   GOURDCATEGORY   eCat
+)
+{
+   switch (eCat)
+   {
+   case kGourdCatYao: return g_SkillSave.dwGourdYao;
+   case kGourdCatDu:  return g_SkillSave.dwGourdDu;
+   case kGourdCatGu:  return g_SkillSave.dwGourdGu;
+   default:           return 0;
+   }
+}
+
+INT
+PAL_SkillGetGourdRecipeCount(
+   GOURDCATEGORY   eCat
+)
+{
+   INT i, count = 0;
+   INT total = (INT)(sizeof(c_rgGourdRecipes) / sizeof(c_rgGourdRecipes[0]));
+   for (i = 0; i < total; i++)
+   {
+      if (c_rgGourdRecipes[i].eCategory == eCat)
+      {
+         count++;
+      }
+   }
+   return count;
+}
+
+const GOURDRECIPE *
+PAL_SkillGetGourdRecipe(
+   GOURDCATEGORY   eCat,
+   INT             iIndex
+)
+{
+   INT i, seen = 0;
+   INT total = (INT)(sizeof(c_rgGourdRecipes) / sizeof(c_rgGourdRecipes[0]));
+   if (iIndex < 0)
+   {
+      return NULL;
+   }
+   for (i = 0; i < total; i++)
+   {
+      if (c_rgGourdRecipes[i].eCategory == eCat)
+      {
+         if (seen == iIndex)
+         {
+            return &c_rgGourdRecipes[i];
+         }
+         seen++;
+      }
+   }
+   return NULL;
+}
+
+BOOL
+PAL_SkillCanRefineGourdRecipe(
+   GOURDCATEGORY   eCat,
+   INT             iIndex
+)
+{
+   const GOURDRECIPE *r = PAL_SkillGetGourdRecipe(eCat, iIndex);
+   if (gpGlobals == NULL || r == NULL)
+   {
+      return FALSE;
+   }
+   return (PAL_SkillGetGourdPool(eCat) >= (DWORD)r->wCost);
+}
+
+BOOL
+PAL_SkillRefineGourdRecipe(
+   GOURDCATEGORY   eCat,
+   INT             iIndex,
+   WORD           *pwOutItemID
+)
+{
+   const GOURDRECIPE *r = PAL_SkillGetGourdRecipe(eCat, iIndex);
+   if (pwOutItemID != NULL)
+   {
+      *pwOutItemID = 0;
+   }
+   if (!PAL_SkillCanRefineGourdRecipe(eCat, iIndex))
+   {
+      return FALSE;
+   }
+
+   switch (eCat)
+   {
+   case kGourdCatYao: g_SkillSave.dwGourdYao -= r->wCost; break;
+   case kGourdCatDu:  g_SkillSave.dwGourdDu  -= r->wCost; break;
+   case kGourdCatGu:  g_SkillSave.dwGourdGu  -= r->wCost; break;
+   default:           return FALSE;
+   }
+
+   if (gpGlobals->wCollectValue > r->wCost)
+   {
+      gpGlobals->wCollectValue = (WORD)(gpGlobals->wCollectValue - r->wCost);
+   }
+   else
+   {
+      gpGlobals->wCollectValue = 0;
+   }
+
+   PAL_AddItemToInventory(r->wItemID, 1);
+   if (pwOutItemID != NULL)
+   {
+      *pwOutItemID = r->wItemID;
+   }
+   return TRUE;
+}
+
 #ifndef UNIT_TEST
 
 static BOOL
@@ -5128,6 +6218,9 @@ PAL_SkillRedesignGenerateTestSaves(
    {
       PAL_AddItemToInventory(wObj, 1);
    }
+   g_SkillSave.dwGourdYao = 120;
+   g_SkillSave.dwGourdDu  = 80;
+   g_SkillSave.dwGourdGu  = 220;
 
    // Add consumables (MP/HP/revive)
    for (i = 0; i < (INT)(sizeof(c_rgszConsumables) / sizeof(c_rgszConsumables[0])); i++)

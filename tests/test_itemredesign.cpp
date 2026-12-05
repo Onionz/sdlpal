@@ -547,4 +547,48 @@ TEST(ItemRedesign, StoreStageGatingAntiExploitStealsAndDrops)
     EXPECT_EQ(955, gpGlobals->g.PlayerRoles.rgwMaxHP[0]);
     EXPECT_EQ(955, gpGlobals->g.PlayerRoles.rgwMaxMP[1]);
     PAL_EquipRestoreMaxHPMPAfterSave();
+
+    // Folk poison remedies: [84] 大蒜 & [85] 黑狗血
+    {
+        OBJECT rgObj[MAX_OBJECTS];
+        memset(rgObj, 0, sizeof(rgObj));
+        memcpy(rgObj, gpGlobals->g.rgObject, sizeof(rgObj));
+        rgObj[1].poison.wPoisonLevel = 1;
+        gpGlobals->g.rgObject[1].poison.wPoisonLevel = 1;
+
+        BOOL fOk = FALSE, fConsumed = FALSE;
+        // Out of battle when NOT poisoned: fails and does not consume
+        EXPECT_TRUE(PAL_ItemTryUseOutOfBattle(84, 0, &fOk));
+        EXPECT_FALSE(fOk);
+        EXPECT_TRUE(PAL_ItemTryUseOutOfBattle(85, 0, &fOk));
+        EXPECT_FALSE(fOk);
+
+        // Out of battle when poisoned: cures level-1 poison
+        gpGlobals->rgPoisonStatus[0][0].wPoisonID = 1;
+        EXPECT_TRUE(PAL_ItemTryUseOutOfBattle(84, 0, &fOk));
+        EXPECT_TRUE(fOk);
+        EXPECT_EQ(0u, gpGlobals->rgPoisonStatus[0][0].wPoisonID);
+
+        gpGlobals->rgPoisonStatus[0][0].wPoisonID = 1;
+        EXPECT_TRUE(PAL_ItemTryUseOutOfBattle(85, 0, &fOk));
+        EXPECT_TRUE(fOk);
+        EXPECT_EQ(0u, gpGlobals->rgPoisonStatus[0][0].wPoisonID);
+
+        // In battle: cures level-1 poison and grants 2-turn +35 poison ward
+        PAL_ItemBattleStart();
+        gpGlobals->rgPoisonStatus[0][0].wPoisonID = 1;
+        EXPECT_TRUE(PAL_ItemTryUseInBattle(84, 0, 0, &fConsumed));
+        EXPECT_TRUE(fConsumed);
+        EXPECT_EQ(0u, gpGlobals->rgPoisonStatus[0][0].wPoisonID);
+        EXPECT_EQ(35u, PAL_ItemGetPoisonWardBonus(0));
+        EXPECT_TRUE(PAL_ItemIsImmuneToPoison(0, 1));
+
+        PAL_ItemBattleStart();
+        gpGlobals->rgPoisonStatus[0][1].wPoisonID = 1;
+        EXPECT_TRUE(PAL_ItemTryUseInBattle(85, 0, 1, &fConsumed));
+        EXPECT_TRUE(fConsumed);
+        EXPECT_EQ(0u, gpGlobals->rgPoisonStatus[0][1].wPoisonID);
+        EXPECT_EQ(35u, PAL_ItemGetPoisonWardBonus(1));
+        EXPECT_TRUE(PAL_ItemIsImmuneToPoison(1, 1));
+    }
 }

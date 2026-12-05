@@ -61,6 +61,7 @@ enum PALKEY
    kKeyInspect     = (1 << 18),
    kKeyMinimap     = (1 << 19),
    kKeyBattleHud   = (1 << 20),
+   kKeyHelp        = (1 << 21),
 };
 
 PAL_C_LINKAGE_BEGIN

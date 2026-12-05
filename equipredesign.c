@@ -1367,3 +1367,161 @@ PAL_EquipTryQinglongSurvive(
 
    return FALSE;
 }
+
+static VOID
+EQUIP_GetItemHPMPBonuses(
+   WORD            wItem,
+   SHORT          *psMaxHP,
+   SHORT          *psMaxMP
+)
+{
+   const EQUIPSPEC *s;
+   if (psMaxHP) *psMaxHP = 0;
+   if (psMaxMP) *psMaxMP = 0;
+   if (wItem == 0 || !PAL_SkillRedesignEnabled())
+   {
+      return;
+   }
+   s = PAL_EquipFindSpec(wItem);
+   if (s != NULL)
+   {
+      if (psMaxHP) *psMaxHP = s->sMaxHP;
+      if (psMaxMP) *psMaxMP = s->sMaxMP;
+   }
+}
+
+BOOL
+PAL_EquipCalcPreviewDelta(
+   WORD               wItem,
+   WORD               wPlayerRole,
+   EQUIPDELTAPREVIEW *pOut
+)
+{
+   BOOL fCanEquip;
+   BOOL fIsHandWeapon = FALSE;
+   WORD wOldItem = 0;
+   SHORT sNew[5] = { 0, 0, 0, 0, 0 };
+   SHORT sOld[5] = { 0, 0, 0, 0, 0 };
+   SHORT sNewHP = 0, sNewMP = 0, sOldHP = 0, sOldMP = 0;
+   INT i;
+
+   if (pOut == NULL)
+   {
+      return FALSE;
+   }
+   memset(pOut, 0, sizeof(*pOut));
+
+   if (gpGlobals == NULL || wItem == 0 || wItem >= MAX_OBJECTS || wPlayerRole >= MAX_PLAYER_ROLES)
+   {
+      return FALSE;
+   }
+   if (!(gpGlobals->g.rgObject[wItem].item.wFlags & kItemFlagEquipable))
+   {
+      return FALSE;
+   }
+
+   fCanEquip = PAL_SkillCanRoleEquipItem(wItem, wPlayerRole);
+   pOut->fCanEquip = fCanEquip;
+   pOut->fRoleMatches = fCanEquip;
+
+   if (PAL_SkillRedesignEnabled())
+   {
+      const EQUIPSPEC *eq = PAL_EquipFindSpec(wItem);
+      if (eq != NULL)
+      {
+         pOut->wReqLevel = eq->bReqLevel;
+         pOut->fRoleMatches = ((eq->bRoleMask & (1 << wPlayerRole)) != 0);
+      }
+      else
+      {
+         pOut->wReqLevel = PAL_SkillGetItemRequiredLevelByName(PAL_GetWord(wItem));
+         if (!fCanEquip && pOut->wReqLevel > 0 &&
+             gpGlobals->g.PlayerRoles.rgwLevel[wPlayerRole] < pOut->wReqLevel)
+         {
+            // Temporarily check if role matches ignoring level gate
+            BOOL fVanilla = ((gpGlobals->g.rgObject[wItem].item.wFlags & (kItemFlagEquipableByPlayerRole_First << wPlayerRole)) != 0);
+            INT iPart = PAL_SkillGetItemBodyPart(wItem);
+            if (iPart == kBodyPartHand)
+            {
+               pOut->fRoleMatches = PAL_SkillCanRoleEquipWeaponByName(PAL_GetWord(wItem), wPlayerRole, fVanilla);
+            }
+            else if (iPart == kBodyPartFeet)
+            {
+               pOut->fRoleMatches = PAL_SkillCanRoleEquipFootwearByName(PAL_GetWord(wItem), wPlayerRole, fVanilla);
+            }
+            else
+            {
+               pOut->fRoleMatches = fVanilla;
+            }
+         }
+      }
+   }
+
+   if (!pOut->fRoleMatches)
+   {
+      return FALSE;
+   }
+
+   if (PAL_SkillRedesignEnabled() && PAL_SkillIsRedesignedRole(wPlayerRole))
+   {
+      // Check hand weapon type against role's main/offhand slot
+      INT iPart = PAL_SkillGetItemBodyPart(wItem);
+      fIsHandWeapon = (iPart == kBodyPartHand) || PAL_SkillIsItemWeaponForRole(wItem, wPlayerRole);
+      if (fIsHandWeapon && PAL_SkillRoleHasDualWeaponSlot(wPlayerRole))
+      {
+         pOut->iTargetSlot = PAL_SkillChooseWeaponEquipSlot(wPlayerRole, wItem);
+         if (pOut->iTargetSlot < 0)
+         {
+            return TRUE;
+         }
+         wOldItem = (pOut->iTargetSlot == 1)
+            ? PAL_SkillGetOffhandWeapon(wPlayerRole)
+            : gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][wPlayerRole];
+      }
+      else if (fIsHandWeapon)
+      {
+         pOut->iTargetSlot = 0;
+         if (gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][wPlayerRole] == 0 &&
+             PAL_SkillGetOffhandWeapon(wPlayerRole) != 0)
+         {
+            wOldItem = PAL_SkillGetOffhandWeapon(wPlayerRole);
+         }
+         else
+         {
+            wOldItem = gpGlobals->g.PlayerRoles.rgwEquipment[kBodyPartHand][wPlayerRole];
+         }
+      }
+      else
+      {
+         pOut->iTargetSlot = 0;
+         if (iPart >= 0 && iPart < MAX_PLAYER_EQUIPMENTS)
+         {
+            wOldItem = gpGlobals->g.PlayerRoles.rgwEquipment[iPart][wPlayerRole];
+         }
+      }
+   }
+   else
+   {
+      INT iPart = PAL_SkillGetItemBodyPart(wItem);
+      pOut->iTargetSlot = 0;
+      if (iPart >= 0 && iPart < MAX_PLAYER_EQUIPMENTS)
+      {
+         wOldItem = gpGlobals->g.PlayerRoles.rgwEquipment[iPart][wPlayerRole];
+      }
+   }
+
+   pOut->wReplacedItem = wOldItem;
+   PAL_SkillGetItemStatBonuses(wItem,    &sNew[0], &sNew[1], &sNew[2], &sNew[3], &sNew[4]);
+   PAL_SkillGetItemStatBonuses(wOldItem, &sOld[0], &sOld[1], &sOld[2], &sOld[3], &sOld[4]);
+   EQUIP_GetItemHPMPBonuses(wItem,    &sNewHP, &sNewMP);
+   EQUIP_GetItemHPMPBonuses(wOldItem, &sOldHP, &sOldMP);
+
+   for (i = 0; i < 5; i++)
+   {
+      pOut->rgsStatDelta[i] = (SHORT)((INT)sNew[i] - (INT)sOld[i]);
+   }
+   pOut->sMaxHPDelta = (SHORT)((INT)sNewHP - (INT)sOldHP);
+   pOut->sMaxMPDelta = (SHORT)((INT)sNewMP - (INT)sOldMP);
+
+   return TRUE;
+}

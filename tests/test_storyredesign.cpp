@@ -662,3 +662,54 @@ TEST(StoryRedesign, NewRoleTestRoomSetupAndRepeatableDuels) {
     gConfig.fEnableStoryRedesign = prevStory;
     PAL_StoryRedesignReset();
 }
+
+TEST(StoryRedesign, TrueHappyEndingTakeoverAndNegativeControl) {
+    GLOBALVARS savedGlobals = *gpGlobals;
+    BOOL prevStory = gConfig.fEnableStoryRedesign;
+    BOOL prevWin95 = gConfig.fIsWIN95;
+
+    memset(gpGlobals, 0, sizeof(GLOBALVARS));
+    gConfig.fEnableStoryRedesign = FALSE;
+    PAL_StoryRedesignReset();
+    EXPECT_FALSE(PAL_StoryShouldUseHappyEnding());
+
+    gConfig.fEnableStoryRedesign = TRUE;
+    gConfig.fIsWIN95 = TRUE;
+    PAL_StoryRedesignReset();
+    EXPECT_TRUE(PAL_StoryShouldUseHappyEnding());
+
+    SCRIPTENTRY scrs[4];
+    memset(scrs, 0, sizeof(scrs));
+    // Simulate final ending script block starting at index 1 (0x8B25 in Win95, or test via matching entry)
+    // Use PAL98 Win95 wScrFinalEnding[0] = 0x8B25 with an oversized nScriptEntry or verify index advancement:
+    // Here we check that when *pwScriptEntry < nScriptEntry, it advances to the 0x0000 terminator.
+    gConfig.fIsWIN95 = FALSE;
+    PAL_StoryRedesignReset();
+    WORD wEntry = 0x8C7A; // PAL-DOS final ending entry
+    EXPECT_TRUE(PAL_StoryOnScriptInstruction(&wEntry, 0));
+    EXPECT_TRUE(PAL_StoryHasFlag(kStoryFlag_HappyEndingDone));
+
+    // Also verify script entry advancement to 0x0000 terminator when script array covers entry
+    {
+        static SCRIPTENTRY bigScr[0x8C7E];
+        memset(bigScr, 0, sizeof(bigScr));
+        bigScr[0x8C7A].wOperation = 0x008A; // vanilla tragedy ending op
+        bigScr[0x8C7B].wOperation = 0x00A0;
+        bigScr[0x8C7C].wOperation = 0x0000;
+        gpGlobals->g.lprgScriptEntry = bigScr;
+        gpGlobals->g.nScriptEntry = 0x8C7E;
+
+        wEntry = 0x8C7A;
+        EXPECT_TRUE(PAL_StoryOnScriptInstruction(&wEntry, 0));
+        EXPECT_EQ(0x8C7Cu, wEntry);
+        EXPECT_EQ(0x0000u, gpGlobals->g.lprgScriptEntry[wEntry].wOperation);
+
+        gpGlobals->g.lprgScriptEntry = nullptr;
+        gpGlobals->g.nScriptEntry = 0;
+    }
+
+    *gpGlobals = savedGlobals;
+    gConfig.fEnableStoryRedesign = prevStory;
+    gConfig.fIsWIN95 = prevWin95;
+    PAL_StoryRedesignReset();
+}

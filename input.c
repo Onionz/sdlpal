@@ -432,6 +432,16 @@ PAL_KeyboardEventFilter(
             PAL_Shutdown(0);
          }
       }
+      else if (lpEvent->key.keysym.sym == SDLK_F1
+#if SDL_VERSION_ATLEAST(3,0,0)
+         && !lpEvent3->key.repeat
+#elif SDL_VERSION_ATLEAST(2,0,0)
+         && !lpEvent->key.repeat
+#endif
+      )
+      {
+         g_InputState.dwKeyPress |= kKeyHelp;
+      }
       else if (lpEvent->key.keysym.sym == SDLK_p)
       {
          VIDEO_SaveScreenshot();
@@ -1166,6 +1176,7 @@ PAL_SetAppInBackground(
 {
    g_bRenderPaused = fBackground;
    g_bAppInBackground = fBackground;
+   AUDIO_SetFocusMuted(fBackground);
 
    if (!fBackground)
    {
@@ -1239,7 +1250,18 @@ PAL_EventFilter(
    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
        VIDEO_Resize(lpEvent->window.data1, lpEvent->window.data2);
        break;
-#else
+
+   case SDL_EVENT_WINDOW_FOCUS_LOST:
+   case SDL_EVENT_WINDOW_MINIMIZED:
+   case SDL_EVENT_WINDOW_HIDDEN:
+       AUDIO_SetFocusMuted(TRUE);
+       break;
+
+   case SDL_EVENT_WINDOW_FOCUS_GAINED:
+   case SDL_EVENT_WINDOW_RESTORED:
+       AUDIO_SetFocusMuted(FALSE);
+       break;
+# else
    case SDL_WINDOWEVENT:
       if (lpEvent->window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
       {
@@ -1247,6 +1269,16 @@ PAL_EventFilter(
          // resized the window
          //
          VIDEO_Resize(lpEvent->window.data1, lpEvent->window.data2);
+      }
+      else if (lpEvent->window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+               lpEvent->window.event == SDL_WINDOWEVENT_MINIMIZED)
+      {
+         AUDIO_SetFocusMuted(TRUE);
+      }
+      else if (lpEvent->window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
+               lpEvent->window.event == SDL_WINDOWEVENT_RESTORED)
+      {
+         AUDIO_SetFocusMuted(FALSE);
       }
       break;
 
@@ -1257,13 +1289,20 @@ PAL_EventFilter(
    case SDL_APP_DIDENTERFOREGROUND:
       PAL_SetAppInBackground(FALSE);
       break;
-#endif
+# endif
 #else
    case SDL_VIDEORESIZE:
       //
       // resized the window
       //
       VIDEO_Resize(lpEvent->resize.w, lpEvent->resize.h);
+      break;
+
+   case SDL_ACTIVEEVENT:
+      if (lpEvent->active.state & SDL_APPINPUTFOCUS)
+      {
+         AUDIO_SetFocusMuted(!lpEvent->active.gain);
+      }
       break;
 #endif
 

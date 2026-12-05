@@ -149,6 +149,11 @@ AUDIO_FillBuffer(
    // Play sound for AVI
    //
    AVI_FillAudioBuffer(AVI_GetPlayState(), (LPBYTE)stream, len);
+
+   if (gAudioDevice.fFocusMuted)
+   {
+      memset(stream, 0, len);
+   }
 }
 
 #if SDL_VERSION_ATLEAST(3,0,0)
@@ -203,6 +208,7 @@ AUDIO_OpenDevice(
    }
 
    gAudioDevice.fOpened = FALSE;
+   gAudioDevice.fFocusMuted = FALSE;
    gAudioDevice.fMusicEnabled = (gConfig.iMusicVolume > 0);
    gAudioDevice.fSoundEnabled = (gConfig.iSoundVolume > 0);
    gAudioDevice.iMusicVolume = gConfig.iMusicVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
@@ -484,7 +490,7 @@ AUDIO_IncreaseVolume(
    gAudioDevice.iMusicVolume = gConfig.iMusicVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
    gAudioDevice.iSoundVolume = gConfig.iSoundVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
    if(gConfig.eMIDISynth == SYNTH_NATIVE)
-   MIDI_SetVolume(gConfig.iMusicVolume);
+   MIDI_SetVolume(gAudioDevice.fFocusMuted ? 0 : gConfig.iMusicVolume);
 }
 
 VOID
@@ -511,7 +517,7 @@ AUDIO_DecreaseVolume(
    gAudioDevice.iMusicVolume = gConfig.iMusicVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
    gAudioDevice.iSoundVolume = gConfig.iSoundVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
    if(gConfig.eMIDISynth == SYNTH_NATIVE)
-   MIDI_SetVolume(gConfig.iMusicVolume);
+   MIDI_SetVolume(gAudioDevice.fFocusMuted ? 0 : gConfig.iMusicVolume);
 }
 
 INT
@@ -569,7 +575,7 @@ AUDIO_SetMusicVolume(
    gAudioDevice.iMusicVolume = iVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
    if (gConfig.eMIDISynth == SYNTH_NATIVE)
    {
-      MIDI_SetVolume(iVolume);
+      MIDI_SetVolume(gAudioDevice.fFocusMuted ? 0 : iVolume);
    }
 }
 
@@ -586,6 +592,26 @@ AUDIO_SetSoundVolume(
    gConfig.iSoundVolume = iVolume;
    gAudioDevice.fSoundEnabled = (iVolume > 0) ? TRUE : FALSE;
    gAudioDevice.iSoundVolume = iVolume * SDL_MIX_MAXVOLUME / PAL_MAX_VOLUME;
+}
+
+VOID
+AUDIO_SetFocusMuted(
+   BOOL   fMuted
+)
+{
+   gAudioDevice.fFocusMuted = fMuted ? TRUE : FALSE;
+   if (gConfig.eMIDISynth == SYNTH_NATIVE)
+   {
+      MIDI_SetVolume(gAudioDevice.fFocusMuted ? 0 : (gAudioDevice.fMusicEnabled ? gConfig.iMusicVolume : 0));
+   }
+}
+
+BOOL
+AUDIO_IsFocusMuted(
+   VOID
+)
+{
+   return gAudioDevice.fFocusMuted;
 }
 
 VOID

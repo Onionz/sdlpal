@@ -66,3 +66,43 @@ TEST(AudioVolume, SetAndGetSoundVolumeClampsAndSyncsState) {
     gAudioDevice.iSoundVolume = prevDev;
     gAudioDevice.fSoundEnabled = prevEnabled;
 }
+
+TEST(AudioVolume, FocusMutePreservesConfiguredVolumesAndRestoresCleanly) {
+    INT prevMusCfg = gConfig.iMusicVolume;
+    INT prevSndCfg = gConfig.iSoundVolume;
+    INT prevMusDev = gAudioDevice.iMusicVolume;
+    INT prevSndDev = gAudioDevice.iSoundVolume;
+    BOOL prevMusEn = gAudioDevice.fMusicEnabled;
+    BOOL prevSndEn = gAudioDevice.fSoundEnabled;
+    BOOL prevFocus = gAudioDevice.fFocusMuted;
+    auto prevSynth = gConfig.eMIDISynth;
+
+    gConfig.eMIDISynth = SYNTH_TIMIDITY;
+    AUDIO_SetMusicVolume(75);
+    AUDIO_SetSoundVolume(60);
+    AUDIO_SetFocusMuted(FALSE);
+    EXPECT_FALSE(AUDIO_IsFocusMuted());
+
+    AUDIO_SetFocusMuted(TRUE);
+    EXPECT_TRUE(AUDIO_IsFocusMuted());
+    EXPECT_EQ(75, gConfig.iMusicVolume);
+    EXPECT_EQ(60, gConfig.iSoundVolume);
+    EXPECT_EQ(75, AUDIO_GetMusicVolume());
+    EXPECT_EQ(60, AUDIO_GetSoundVolume());
+    EXPECT_TRUE(AUDIO_MusicEnabled());
+    EXPECT_TRUE(AUDIO_SoundEnabled());
+
+    AUDIO_SetFocusMuted(FALSE);
+    EXPECT_FALSE(AUDIO_IsFocusMuted());
+    EXPECT_EQ(75, AUDIO_GetMusicVolume());
+    EXPECT_EQ(60, AUDIO_GetSoundVolume());
+
+    gConfig.eMIDISynth = prevSynth;
+    gConfig.iMusicVolume = prevMusCfg;
+    gConfig.iSoundVolume = prevSndCfg;
+    gAudioDevice.iMusicVolume = prevMusDev;
+    gAudioDevice.iSoundVolume = prevSndDev;
+    gAudioDevice.fMusicEnabled = prevMusEn;
+    gAudioDevice.fSoundEnabled = prevSndEn;
+    gAudioDevice.fFocusMuted = prevFocus;
+}

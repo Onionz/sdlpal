@@ -40,6 +40,11 @@ PAL_RunAutoScript(
    WORD           wEventObjectID
 );
 
+VOID
+PAL_AdditionalCredits(
+   VOID
+);
+
 extern BOOL       g_fScriptSuccess;
 
 PAL_C_LINKAGE_END

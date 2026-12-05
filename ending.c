@@ -22,6 +22,166 @@
 #include "main.h"
 
 static WORD g_wCurEffectSprite = 0;
+static BOOL g_fHappyEndingPlayed = FALSE;
+
+VOID
+PAL_ResetHappyEndingPlayed(
+   VOID
+)
+{
+   g_fHappyEndingPlayed = FALSE;
+}
+
+static VOID
+ENDING_DrawFourHeroPortraits(
+   VOID
+)
+{
+   static const WORD c_rgRoles[4] = { 0, 1, 2, 4 };
+   static const LPCWSTR c_rgszNames[4] = { L"李逍遥", L"赵灵儿", L"林月如", L"阿奴" };
+   PAL_LARGE BYTE bufAvatar[PAL_RLEBUFSIZE];
+   INT i;
+
+   for (i = 0; i < 4; i++)
+   {
+      WORD wRole = c_rgRoles[i];
+      INT cx = 46 + i * 76;
+      if (gpGlobals->f.fpRGM != NULL &&
+          PAL_MKFReadChunk(bufAvatar, sizeof(bufAvatar),
+             gpGlobals->g.PlayerRoles.rgwAvatar[wRole], gpGlobals->f.fpRGM) > 0)
+      {
+         LPCBITMAPRLE bmp = (LPCBITMAPRLE)bufAvatar;
+         INT bw = PAL_RLEGetWidth(bmp);
+         INT bh = PAL_RLEGetHeight(bmp);
+         INT px = cx - bw / 2;
+         INT py = 54 - bh / 2;
+         if (px < 12) px = 12;
+         if (py < 18) py = 18;
+         PAL_RLEBlitToSurface(bmp, gpScreen, PAL_XY(px, py));
+      }
+      PAL_DrawText(c_rgszNames[i], PAL_XY(cx - 24, 90),
+         MENUITEM_COLOR_CONFIRMED, TRUE, FALSE, FALSE);
+   }
+}
+
+VOID
+PAL_PlayHappyEndingSequence(
+   VOID
+)
+/*++
+  Purpose:
+
+    Play the custom 4-hero all-survive Happy Ending sequence and credits roll,
+    completely bypassing the vanilla tragedy AVIs, Ling'er death, and snow CGs.
+
+  Parameters:
+
+    None.
+
+  Return value:
+
+    None.
+
+--*/
+{
+   static const LPCWSTR c_rgszCredits[] = {
+      L"《仙剑奇侠传一》",
+      L"全员不死线 · 真大团圆结局",
+      L"",
+      L"原作致敬",
+      L"大宇资讯 · 狂徒创作群",
+      L"",
+      L"开源引擎底座",
+      L"SDLPAL Development Team",
+      L"",
+      L"重制企划与系统实现 (v1.1)",
+      L"四系双武器流派 / 四轨补给 / 一键智能施法",
+      L"五毒教五堂试炼 / 紫金葫芦三维灵葫炼化",
+      L"全员存活大团圆结局",
+      L"",
+      L"李逍遥 · 赵灵儿 · 林月如 · 阿奴",
+      L"并肩同行，再无遗憾",
+      L"",
+      L"感谢游玩！"
+   };
+   const INT nCreditLines = (INT)(sizeof(c_rgszCredits) / sizeof(c_rgszCredits[0]));
+   INT yOffset, totalScroll;
+
+   if (g_fHappyEndingPlayed)
+   {
+      return;
+   }
+   g_fHappyEndingPlayed = TRUE;
+
+   if (gpScreen == NULL || gpGlobals == NULL)
+   {
+      return;
+   }
+
+   AUDIO_PlayMusic(0, FALSE, 1);
+   PAL_FadeOut(1);
+
+   PAL_SetPalette(0, FALSE);
+   if (!AUDIO_PlayCDTrack(13))
+   {
+      AUDIO_PlayMusic(9, TRUE, 1);
+   }
+
+   // Act 1, Screen 1: Four Heroes All-Survive Reunion
+   VIDEO_FillRect(gpScreen, NULL, 0x00);
+   PAL_CreateBoxWithShadow(PAL_XY(8, 12), 10, 17, 0, FALSE, 0);
+   ENDING_DrawFourHeroPortraits();
+   PAL_DrawText(L"水魔兽魔气消散，洪水退尽见晴空。", PAL_XY(32, 118), MENUITEM_COLOR, TRUE, FALSE, FALSE);
+   PAL_DrawText(L"灵儿力竭昏厥却平安生还，众人相拥而泣。", PAL_XY(24, 138), MENUITEM_COLOR, TRUE, FALSE, FALSE);
+   PAL_DrawText(L"四道剑光与灵辉交映，这一世终得圆满。", PAL_XY(28, 158), MENUITEM_COLOR_CONFIRMED, TRUE, FALSE, FALSE);
+   PAL_DrawText(L"按 Enter / Space 继续", PAL_XY(180, 176), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+   PAL_FadeIn(0, FALSE, 1);
+   PAL_WaitForKey(0);
+
+   // Act 1, Screen 2: Epilogue Promise
+   VIDEO_FillRect(gpScreen, NULL, 0x00);
+   PAL_CreateBoxWithShadow(PAL_XY(8, 12), 10, 17, 0, FALSE, 0);
+   ENDING_DrawFourHeroPortraits();
+   PAL_DrawText(L"昔日一句『吃到老、玩到老』的约定，", PAL_XY(32, 118), MENUITEM_COLOR, TRUE, FALSE, FALSE);
+   PAL_DrawText(L"自余杭客栈起笔，经锁妖塔与南诏风雨，", PAL_XY(28, 138), MENUITEM_COLOR, TRUE, FALSE, FALSE);
+   PAL_DrawText(L"终化作四人不离不弃的万里同行。", PAL_XY(36, 158), MENUITEM_COLOR_CONFIRMED, TRUE, FALSE, FALSE);
+   PAL_DrawText(L"按 Enter / Space 观看鸣谢", PAL_XY(164, 176), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+   VIDEO_UpdateScreen(NULL);
+   PAL_WaitForKey(0);
+
+   // Act 2: Credits Roll
+   totalScroll = 200 + nCreditLines * 22 + 40;
+   PAL_ClearKeyState();
+   for (yOffset = 0; yOffset <= totalScroll; yOffset += 2)
+   {
+      INT i;
+      PAL_ProcessEvent();
+      if (PAL_IsFastForwarding() || (g_InputState.dwKeyPress & (kKeyMenu | kKeySearch)))
+      {
+         break;
+      }
+
+      VIDEO_FillRect(gpScreen, NULL, 0x00);
+      for (i = 0; i < nCreditLines; i++)
+      {
+         INT py = 200 + i * 22 - yOffset;
+         if (py >= -18 && py <= 200 && c_rgszCredits[i][0] != L'\0')
+         {
+            INT tw = PAL_TextWidth(c_rgszCredits[i]);
+            INT px = (320 - tw) / 2;
+            BYTE bCol = (i <= 1 || i >= nCreditLines - 4) ? MENUITEM_COLOR_CONFIRMED : MENUITEM_COLOR;
+            if (px < 4) px = 4;
+            PAL_DrawText(c_rgszCredits[i], PAL_XY(px, py), bCol, TRUE, FALSE, FALSE);
+         }
+      }
+      VIDEO_UpdateScreen(NULL);
+      PAL_CutsceneDelay(45);
+   }
+
+   PAL_ClearKeyState();
+   AUDIO_PlayMusic(0, FALSE, 2);
+   PAL_FadeOut(2);
+}
 
 VOID
 PAL_EndingSetEffectSprite(
@@ -306,6 +466,11 @@ PAL_EndingAnimation(
    int               yPosGirl = 180;
    int               i;
 
+   if (PAL_StoryShouldUseHappyEnding())
+   {
+      return;
+   }
+
    buf = (LPBYTE)UTIL_calloc(1, 64000);
    bufGirl = (LPBYTE)UTIL_calloc(1, 6000);
 
@@ -422,6 +587,12 @@ PAL_EndingScreen(
 
 --*/
 {
+   if (PAL_StoryShouldUseHappyEnding())
+   {
+      PAL_PlayHappyEndingSequence();
+      return;
+   }
+
     //
     // Use AVI & WIN95's music if we can
 	// Otherwise, simulate the ending of DOS version

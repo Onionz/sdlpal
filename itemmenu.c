@@ -25,6 +25,142 @@ static int     g_iNumInventory = 0;
 static WORD    g_wItemFlags = 0;
 static BOOL    g_fNoDesc = FALSE;
 static int     g_rgFilteredInv[MAX_INVENTORY];
+static INVENTORYCATEGORY g_eInvCategory = kInvCatAll;
+
+INVENTORYCATEGORY
+PAL_ItemClassifyCategory(
+   WORD                      wItemID,
+   WORD                      wItemFlags
+)
+{
+   const ITEMSPEC *s;
+
+   if (wItemID == 0)
+   {
+      return kInvCatQuest;
+   }
+   if (wItemFlags & kItemFlagEquipable)
+   {
+      return kInvCatEquip;
+   }
+   if (wItemFlags & kItemFlagThrowable)
+   {
+      return kInvCatThrow;
+   }
+   s = PAL_ItemFindSpec(wItemID);
+   if (s != NULL)
+   {
+      if (s->effectKind == kItemEffTenMileGather)
+      {
+         return kInvCatQuest;
+      }
+      if (s->effectKind != kItemEffNone)
+      {
+         return kInvCatSupply;
+      }
+   }
+   if (wItemID == 90 || wItemID == 91 || wItemID == 151)
+   {
+      return kInvCatQuest;
+   }
+   if (wItemID >= 260 && wItemID <= 294 && wItemID != 278)
+   {
+      return kInvCatQuest;
+   }
+   if ((wItemFlags & kItemFlagUsable) && (wItemFlags & kItemFlagConsuming))
+   {
+      return kInvCatSupply;
+   }
+   return kInvCatQuest;
+}
+
+LPCWSTR
+PAL_ItemGetCategoryName(
+   INVENTORYCATEGORY         eCategory
+)
+{
+   switch (eCategory)
+   {
+   case kInvCatAll:    return L"全部";
+   case kInvCatSupply: return L"补给";
+   case kInvCatThrow:  return L"暗器";
+   case kInvCatEquip:  return L"装备";
+   case kInvCatQuest:  return L"杂物";
+   default:            return L"全部";
+   }
+}
+
+static VOID
+PAL_ItemRebuildFilteredList(
+   VOID
+)
+{
+   int i;
+
+   g_iNumInventory = 0;
+   if (gpGlobals == NULL)
+   {
+      return;
+   }
+
+   for (i = 0; i < MAX_INVENTORY && gpGlobals->rgInventory[i].wItem != 0; i++)
+   {
+      WORD wObj = gpGlobals->rgInventory[i].wItem;
+      WORD wObjFlags = (wObj < MAX_OBJECTS) ? gpGlobals->g.rgObject[wObj].item.wFlags : 0;
+
+      if (gpGlobals->fInBattle && PAL_SkillRedesignEnabled())
+      {
+         if (!(wObjFlags & g_wItemFlags) ||
+             (SHORT)gpGlobals->rgInventory[i].nAmount <= (SHORT)gpGlobals->rgInventory[i].nAmountInUse)
+         {
+            continue;
+         }
+         if ((g_wItemFlags & kItemFlagUsable) && !PAL_ItemCanUseInBattle(wObj))
+         {
+            continue;
+         }
+      }
+      else if (!gpGlobals->fInBattle && g_eInvCategory != kInvCatAll)
+      {
+         if (PAL_ItemClassifyCategory(wObj, wObjFlags) != g_eInvCategory)
+         {
+            continue;
+         }
+      }
+
+      g_rgFilteredInv[g_iNumInventory++] = i;
+   }
+
+   if (gpGlobals->iCurInvMenuItem >= g_iNumInventory)
+   {
+      gpGlobals->iCurInvMenuItem = (g_iNumInventory > 0) ? (g_iNumInventory - 1) : 0;
+   }
+}
+
+VOID
+PAL_ItemSelectMenuSetCategory(
+   INVENTORYCATEGORY         eCategory
+)
+{
+   if (eCategory < 0 || eCategory >= kInvCatCount)
+   {
+      eCategory = kInvCatAll;
+   }
+   g_eInvCategory = eCategory;
+   PAL_ItemRebuildFilteredList();
+   if (gpGlobals != NULL)
+   {
+      gpGlobals->iCurInvMenuItem = 0;
+   }
+}
+
+INVENTORYCATEGORY
+PAL_ItemSelectMenuGetCategory(
+   VOID
+)
+{
+   return g_eInvCategory;
+}
 
 static INVENTORY *
 PAL_ItemMenuGetEntry(
@@ -115,6 +251,13 @@ PAL_ItemSelectMenuUpdate(
    else if (g_InputState.dwKeyPress & kKeyMenu)
    {
       return 0;
+   }
+   else if (!gpGlobals->fInBattle && (g_InputState.dwKeyPress & kKeyInspect))
+   {
+      g_eInvCategory = (INVENTORYCATEGORY)((g_eInvCategory + 1) % kInvCatCount);
+      PAL_ItemRebuildFilteredList();
+      gpGlobals->iCurInvMenuItem = 0;
+      item_delta = 0;
    }
    else
    {
@@ -249,6 +392,24 @@ PAL_ItemSelectMenuUpdate(
    {
       PAL_RLEBlitToSurface(PAL_SpriteGetFrame(gpSpriteUI, SPRITENUM_CURSOR), gpScreen, cursorPos);
    }
+   else if (!gpGlobals->fInBattle)
+   {
+      PAL_DrawText(L"（此分类暂无物品，按Tab切换）", PAL_XY(36, 54), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+   }
+
+   if (!gpGlobals->fInBattle)
+   {
+      INT c;
+      PAL_DrawText(L"Tab:", PAL_XY(75, 132), DESCTEXT_COLOR, TRUE, FALSE, FALSE);
+      for (c = 0; c < kInvCatCount; c++)
+      {
+         BYTE bCatColor = ((INVENTORYCATEGORY)c == g_eInvCategory)
+            ? MENUITEM_COLOR_CONFIRMED
+            : MENUITEM_COLOR_INACTIVE;
+         PAL_DrawText(PAL_ItemGetCategoryName((INVENTORYCATEGORY)c),
+            PAL_XY(110 + c * 40, 132), bCatColor, TRUE, FALSE, FALSE);
+      }
+   }
 
    {
       INVENTORY *pCur = PAL_ItemMenuGetEntry(gpGlobals->iCurInvMenuItem);
@@ -355,6 +516,31 @@ PAL_ItemSelectMenuUpdate(
       }
    }
 
+   if (!g_fNoDesc && (g_wItemFlags & kItemFlagEquipable) && wObject != 0 &&
+       (gpGlobals->g.rgObject[wObject].item.wFlags & kItemFlagEquipable))
+   {
+      WCHAR szEquipHint[48];
+      INT iP, iFound = 0;
+      wcscpy(szEquipHint, L"可装:");
+      for (iP = 0; iP <= gpGlobals->wMaxPartyMemberIndex && iP < MAX_PLAYERS_IN_PARTY; iP++)
+      {
+         WORD wR = gpGlobals->rgParty[iP].wPlayerRole;
+         if (PAL_SkillCanRoleEquipItem(wObject, wR))
+         {
+            static const LPCWSTR c_rgszChar[5] = { L"逍", L"灵", L"月", L"巫", L"奴" };
+            if (iFound > 0) wcscat(szEquipHint, L" ");
+            wcscat(szEquipHint, (wR < 5) ? c_rgszChar[wR] : L"?");
+            iFound++;
+         }
+      }
+      if (iFound == 0)
+      {
+         wcscpy(szEquipHint, L"当前不可装备");
+      }
+      PAL_DrawText(szEquipHint, PAL_XY(204, 182),
+         (iFound > 0) ? 0x5F : MENUITEM_COLOR_INACTIVE, TRUE, FALSE, FALSE);
+   }
+
    if (g_InputState.dwKeyPress & kKeySearch)
    {
       INVENTORY *pCur = PAL_ItemMenuGetEntry(gpGlobals->iCurInvMenuItem);
@@ -405,6 +591,18 @@ PAL_ItemSelectMenuInit(
    WORD          w;
 
    g_wItemFlags = wItemFlags;
+   if (gpGlobals != NULL && gpGlobals->fInBattle)
+   {
+      g_eInvCategory = kInvCatAll;
+   }
+   else if (wItemFlags == kItemFlagEquipable)
+   {
+      g_eInvCategory = kInvCatEquip;
+   }
+   else
+   {
+      g_eInvCategory = kInvCatAll;
+   }
 
    //
    // Compress the inventory
@@ -412,34 +610,7 @@ PAL_ItemSelectMenuInit(
    PAL_CompressInventory();
 
    //
-   // Build filtered view index mapping (without mutating gpGlobals->rgInventory)
-   //
-   g_iNumInventory = 0;
-   for (i = 0; i < MAX_INVENTORY && gpGlobals->rgInventory[i].wItem != 0; i++)
-   {
-      WORD wObj = gpGlobals->rgInventory[i].wItem;
-      if (gpGlobals->fInBattle && PAL_SkillRedesignEnabled())
-      {
-         if (!(gpGlobals->g.rgObject[wObj].item.wFlags & wItemFlags) ||
-             (SHORT)gpGlobals->rgInventory[i].nAmount <= (SHORT)gpGlobals->rgInventory[i].nAmountInUse)
-         {
-            continue;
-         }
-         if ((wItemFlags & kItemFlagUsable) && !PAL_ItemCanUseInBattle(wObj))
-         {
-            continue;
-         }
-      }
-      g_rgFilteredInv[g_iNumInventory++] = i;
-   }
-
-   if (gpGlobals->iCurInvMenuItem >= g_iNumInventory)
-   {
-      gpGlobals->iCurInvMenuItem = (g_iNumInventory > 0) ? (g_iNumInventory - 1) : 0;
-   }
-
-   //
-   // Also add usable equipped items to the list
+   // Also add usable equipped items to the list before building filtered view
    //
    if ((wItemFlags & kItemFlagUsable) && !gpGlobals->fInBattle)
    {
@@ -456,19 +627,19 @@ PAL_ItemSelectMenuInit(
          {
             if (gpGlobals->g.rgObject[gpGlobals->g.PlayerRoles.rgwEquipment[j][w]].item.wFlags & kItemFlagUsable)
             {
-               if (iRawTail < MAX_INVENTORY && g_iNumInventory < MAX_INVENTORY)
+               if (iRawTail < MAX_INVENTORY)
                {
                   gpGlobals->rgInventory[iRawTail].wItem = gpGlobals->g.PlayerRoles.rgwEquipment[j][w];
                   gpGlobals->rgInventory[iRawTail].nAmount = 0;
                   gpGlobals->rgInventory[iRawTail].nAmountInUse = (WORD)-1;
-
-                  g_rgFilteredInv[g_iNumInventory++] = iRawTail;
                   iRawTail++;
                }
             }
          }
       }
    }
+
+   PAL_ItemRebuildFilteredList();
 }
 
 WORD
@@ -495,19 +666,23 @@ PAL_ItemSelectMenu(
 --*/
 {
    int              iPrevIndex;
+   WORD             wPrevItem;
    WORD             w;
    DWORD            dwTime;
 
    PAL_ItemSelectMenuInit(wItemFlags);
    iPrevIndex = gpGlobals->iCurInvMenuItem;
+   {
+      INVENTORY *pCur = PAL_ItemMenuGetEntry(gpGlobals->iCurInvMenuItem);
+      wPrevItem = (pCur != NULL) ? pCur->wItem : 0;
+   }
 
    PAL_ClearKeyState();
 
    if (lpfnMenuItemChanged != NULL)
    {
-      INVENTORY *pCur = PAL_ItemMenuGetEntry(gpGlobals->iCurInvMenuItem);
       g_fNoDesc = TRUE;
-      (*lpfnMenuItemChanged)((pCur != NULL) ? pCur->wItem : 0);
+      (*lpfnMenuItemChanged)(wPrevItem);
    }
 
    dwTime = SDL_GetTicks();
@@ -543,18 +718,18 @@ PAL_ItemSelectMenu(
          return w;
       }
 
-      if (iPrevIndex != gpGlobals->iCurInvMenuItem)
       {
          INVENTORY *pCur = PAL_ItemMenuGetEntry(gpGlobals->iCurInvMenuItem);
-         if (pCur != NULL)
+         WORD wCurItem = (pCur != NULL) ? pCur->wItem : 0;
+         if (iPrevIndex != gpGlobals->iCurInvMenuItem || wPrevItem != wCurItem)
          {
             if (lpfnMenuItemChanged != NULL)
             {
-               (*lpfnMenuItemChanged)(pCur->wItem);
+               (*lpfnMenuItemChanged)(wCurItem);
             }
+            iPrevIndex = gpGlobals->iCurInvMenuItem;
+            wPrevItem = wCurItem;
          }
-
-         iPrevIndex = gpGlobals->iCurInvMenuItem;
       }
    }
 

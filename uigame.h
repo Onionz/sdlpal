@@ -102,6 +102,16 @@ PAL_QuitGame(
    VOID
 );
 
+VOID
+PAL_ShowControlsHelpMenu(
+   VOID
+);
+
+VOID
+PAL_PurpleGourdAlchemyMenu(
+   VOID
+);
+
 PAL_C_LINKAGE_END
 
 #endif

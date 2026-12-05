@@ -47,6 +47,7 @@ typedef struct tagAUDIODEVICE
    INT                       iSoundVolume;    /* The sound effect volume ranged in [0, 128] for better performance */
    BOOL                      fMusicEnabled; /* Is BGM enabled? */
    BOOL                      fSoundEnabled; /* Is sound effect enabled? */
+   BOOL                      fFocusMuted;   /* Temporarily muted when window loses focus */
    BOOL                      fOpened;       /* Is the audio device opened? */
 } AUDIODEVICE;
 
@@ -120,6 +121,16 @@ AUDIO_SetMusicVolume(
 VOID
 AUDIO_SetSoundVolume(
    INT    iVolume
+);
+
+VOID
+AUDIO_SetFocusMuted(
+   BOOL   fMuted
+);
+
+BOOL
+AUDIO_IsFocusMuted(
+   VOID
 );
 
 VOID

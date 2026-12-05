@@ -2329,6 +2329,96 @@ PAL_BattleUIPickAutoMagic(
    return wMagic;
 }
 
+static VOID
+PAL_BattleCommitSmartCastRound(
+   WORD            wStartPartyIndex
+)
+{
+   SMARTCASTROUNDSTATE state;
+   INT p;
+
+   PAL_SmartCastInitRoundState(&state);
+
+   // Account for any teammates before wStartPartyIndex who already committed heals/revives manually
+   for (p = 0; p < (INT)wStartPartyIndex && p <= gpGlobals->wMaxPartyMemberIndex; p++)
+   {
+      if (g_Battle.rgPlayer[p].state == kFighterAct &&
+          g_Battle.rgPlayer[p].action.ActionType == kBattleActionMagic &&
+          PAL_SkillRedesignEnabled() &&
+          PAL_SkillIsExtObjectID(g_Battle.rgPlayer[p].action.wActionID))
+      {
+         SKILLID sid = PAL_SkillIDFromObjectID(g_Battle.rgPlayer[p].action.wActionID);
+         const SKILLDEF *def = PAL_SkillGetDef(sid);
+         SHORT sTgt = g_Battle.rgPlayer[p].action.sTarget;
+         if (def != NULL && def->tier == kSkillTierHeal)
+         {
+            SKILLHEALRESULT hr;
+            PAL_SkillCalcHealSkill(sid, 100, 100, 100, 100, 50, 100, 50, &hr);
+            if (hr.fRevive && sTgt >= 0 && sTgt < MAX_PLAYERS_IN_PARTY)
+            {
+               state.rgfAllyRevived[sTgt] = TRUE;
+            }
+            else if (def->fApplyToAll)
+            {
+               INT t;
+               for (t = 0; t <= gpGlobals->wMaxPartyMemberIndex && t < MAX_PLAYERS_IN_PARTY; t++)
+               {
+                  state.rgfAllyHealed[t] = TRUE;
+                  if (hr.fCleanse) state.rgfAllyCleansed[t] = TRUE;
+               }
+            }
+            else if (sTgt >= 0 && sTgt < MAX_PLAYERS_IN_PARTY)
+            {
+               state.rgfAllyHealed[sTgt] = TRUE;
+               if (hr.fCleanse) state.rgfAllyCleansed[sTgt] = TRUE;
+            }
+         }
+      }
+   }
+
+   for (p = (INT)wStartPartyIndex; p <= gpGlobals->wMaxPartyMemberIndex; p++)
+   {
+      WORD wRole = gpGlobals->rgParty[p].wPlayerRole;
+      g_Battle.UI.wCurPlayerIndex = (WORD)p;
+
+      if (gpGlobals->g.PlayerRoles.rgwHP[wRole] == 0 &&
+          gpGlobals->rgPlayerStatus[wRole][kStatusPuppet])
+      {
+         g_Battle.UI.wActionType = kBattleActionAttack;
+         g_Battle.UI.wObjectID = 0;
+         g_Battle.UI.iSelectedIndex = PAL_PlayerCanAttackAll(wRole) ? -1 : PAL_BattleSelectAutoTarget();
+         PAL_BattleCommitAction(FALSE);
+      }
+      else if (gpGlobals->g.PlayerRoles.rgwHP[wRole] == 0 ||
+               gpGlobals->rgPlayerStatus[wRole][kStatusSleep] != 0 ||
+               gpGlobals->rgPlayerStatus[wRole][kStatusParalyzed] != 0)
+      {
+         g_Battle.UI.wActionType = kBattleActionPass;
+         g_Battle.UI.wObjectID = 0;
+         g_Battle.UI.iSelectedIndex = 0;
+         PAL_BattleCommitAction(FALSE);
+      }
+      else if (gpGlobals->rgPlayerStatus[wRole][kStatusConfused] != 0)
+      {
+         g_Battle.UI.wActionType = kBattleActionAttackMate;
+         g_Battle.UI.wObjectID = 0;
+         g_Battle.UI.iSelectedIndex = 0;
+         PAL_BattleCommitAction(FALSE);
+      }
+      else
+      {
+         SMARTCASTACTION act;
+         PAL_SmartCastPlanForPlayer((WORD)p, &state, &act);
+         g_Battle.UI.wActionType = act.wActionType;
+         g_Battle.UI.wObjectID = act.wObjectID;
+         g_Battle.UI.iSelectedIndex = act.sTarget;
+         PAL_BattleCommitAction(FALSE);
+      }
+   }
+
+   g_Battle.fForce = FALSE;
+}
+
 VOID
 PAL_BattleUIUpdate(
    VOID
@@ -2431,10 +2521,41 @@ PAL_BattleUIUpdate(
       goto end;
    }
 
+   if (g_InputState.dwKeyPress & kKeyHelp)
+   {
+      PAL_ShowControlsHelpMenu();
+      goto end;
+   }
+
    if ((g_InputState.dwKeyPress & kKeyAuto) && !PAL_SkillRedesignEnabled())
    {
       g_Battle.UI.fAutoAttack = !g_Battle.UI.fAutoAttack;
       g_Battle.UI.MenuState = kBattleMenuMain;
+   }
+   else if ((g_InputState.dwKeyPress & kKeyAuto) && PAL_SkillRedesignEnabled())
+   {
+      g_Battle.UI.fSmartAutoBattle = !g_Battle.UI.fSmartAutoBattle;
+      g_Battle.UI.MenuState = kBattleMenuMain;
+      if (g_Battle.UI.fSmartAutoBattle)
+      {
+         PAL_BattleUIShowText(L"已开启智能自动战斗 (A/Esc暂停)", 1200);
+      }
+      else
+      {
+         PAL_BattleUIShowText(L"已暂停智能自动战斗", 1200);
+      }
+   }
+   else if (g_Battle.UI.fSmartAutoBattle && (g_InputState.dwKeyPress & kKeyMenu))
+   {
+      g_Battle.UI.fSmartAutoBattle = FALSE;
+      PAL_BattleUIShowText(L"已暂停智能自动战斗", 1200);
+   }
+
+   if (g_Battle.UI.fSmartAutoBattle)
+   {
+      LPCWSTR szBadge = L"智能自动(A/Esc停)";
+      PAL_DrawText(szBadge, PAL_XY(314 - PAL_TextWidth(szBadge), 42),
+         MENUITEM_COLOR_CONFIRMED, TRUE, FALSE, FALSE);
    }
 
    fShowEnemyIntel = PAL_SkillRedesignEnabled() &&
@@ -2562,6 +2683,21 @@ PAL_BattleUIUpdate(
 
          PAL_BattleCommitAction(FALSE);
          goto end; // don't go further
+      }
+
+      if (g_Battle.UI.fSmartAutoBattle)
+      {
+         LPCWSTR szDangerReason = NULL;
+         if (PAL_SmartCastCheckDanger(&szDangerReason) != kSmartDangerNone)
+         {
+            g_Battle.UI.fSmartAutoBattle = FALSE;
+            PAL_BattleUIShowText(szDangerReason != NULL ? szDangerReason : L"遇险暂停：请手动操作！", 2400);
+         }
+         else
+         {
+            PAL_BattleCommitSmartCastRound(g_Battle.UI.wCurPlayerIndex);
+            goto end;
+         }
       }
 
       //
@@ -2784,37 +2920,8 @@ PAL_BattleUIUpdate(
             }
             else if (g_InputState.dwKeyPress & kKeyForce)
             {
-               w = PAL_BattleUIPickAutoMagic(gpGlobals->rgParty[g_Battle.UI.wCurPlayerIndex].wPlayerRole, 60);
-
-               if (w == 0)
-               {
-                  g_Battle.UI.wActionType = kBattleActionAttack;
-
-                  if (PAL_PlayerCanAttackAll(gpGlobals->rgParty[g_Battle.UI.wCurPlayerIndex].wPlayerRole))
-                  {
-                     g_Battle.UI.iSelectedIndex = -1;
-                  }
-                  else
-                  {
-                     g_Battle.UI.iSelectedIndex = PAL_BattleSelectAutoTarget();
-                  }
-               }
-               else
-               {
-                  g_Battle.UI.wActionType = kBattleActionMagic;
-                  g_Battle.UI.wObjectID = w;
-
-                  if (gpGlobals->g.rgObject[w].magic.wFlags & kMagicFlagApplyToAll)
-                  {
-                     g_Battle.UI.iSelectedIndex = -1;
-                  }
-                  else
-                  {
-                     g_Battle.UI.iSelectedIndex = PAL_BattleSelectAutoTarget();
-                  }
-               }
-
-               PAL_BattleCommitAction(FALSE);
+               PAL_BattleCommitSmartCastRound(g_Battle.UI.wCurPlayerIndex);
+               goto end;
             }
             else if (g_InputState.dwKeyPress & kKeyFlee)
             {
@@ -3409,7 +3516,9 @@ end:
    //
    // Show the text message if there is one.
    //
-#ifndef PAL_CLASSIC
+   //
+   // Show the text message if there is one.
+   //
    if (!SDL_TICKS_PASSED(SDL_GetTicks(), g_Battle.UI.dwMsgShowTime))
    {
       //
@@ -3417,6 +3526,7 @@ end:
       //
       PAL_POS    pos;
 	  int        i, w = wcslen(g_Battle.UI.szMsg), len = 0;
+      int        msgY = PAL_SkillRedesignEnabled() ? 58 : 40;
 
 	  for (i = 0; i < w; i++)
 		  len += PAL_CharWidth(g_Battle.UI.szMsg[i]) >> 3;
@@ -3424,7 +3534,7 @@ end:
       //
       // Create the window box
       //
-      pos = PAL_XY(160 - len * 4, 40);
+      pos = PAL_XY(160 - len * 4, msgY);
       PAL_CreateSingleLineBox(pos, (len + 1) / 2, FALSE);
 
       //
@@ -3439,7 +3549,6 @@ end:
       g_Battle.UI.dwMsgShowTime = SDL_GetTicks() + g_Battle.UI.wNextMsgDuration;
       g_Battle.UI.szNextMsg[0] = '\0';
    }
-#endif
 
    //
    // Draw the numbers

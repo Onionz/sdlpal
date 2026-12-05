@@ -277,6 +277,12 @@ PAL_GameUseItem(
          return;
       }
 
+      if (PAL_SkillRedesignEnabled() && wObject == STORY_ITEM_PURPLE_GOURD)
+      {
+         PAL_PurpleGourdAlchemyMenu();
+         continue;
+      }
+
       if (!(gpGlobals->g.rgObject[wObject].item.wFlags & kItemFlagApplyToAll))
       {
          //
@@ -639,6 +645,13 @@ PAL_StartFrame(
       // Quit Game
       //
       PAL_QuitGame();
+   }
+   else if (g_InputState.dwKeyPress & kKeyHelp)
+   {
+      //
+      // Show controls & shortcuts help overlay
+      //
+      PAL_ShowControlsHelpMenu();
    }
 }
 

@@ -1886,7 +1886,7 @@ PAL_BattleStartFrame(
          g_Battle.fRepeat = TRUE;
          g_Battle.UI.fAutoAttack = g_Battle.fPrevAutoAtk;
       }
-      else if (g_InputState.dwKeyPress & kKeyForce)
+      else if ((g_InputState.dwKeyPress & kKeyForce) && !PAL_SkillRedesignEnabled())
       {
          g_Battle.fForce = TRUE;
       }

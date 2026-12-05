@@ -25,7 +25,38 @@
 #include "common.h"
 #include "ui.h"
 
+typedef enum tagINVENTORYCATEGORY
+{
+   kInvCatAll = 0,
+   kInvCatSupply,
+   kInvCatThrow,
+   kInvCatEquip,
+   kInvCatQuest,
+   kInvCatCount
+} INVENTORYCATEGORY;
+
 PAL_C_LINKAGE_BEGIN
+
+INVENTORYCATEGORY
+PAL_ItemClassifyCategory(
+   WORD                      wItemID,
+   WORD                      wItemFlags
+);
+
+LPCWSTR
+PAL_ItemGetCategoryName(
+   INVENTORYCATEGORY         eCategory
+);
+
+VOID
+PAL_ItemSelectMenuSetCategory(
+   INVENTORYCATEGORY         eCategory
+);
+
+INVENTORYCATEGORY
+PAL_ItemSelectMenuGetCategory(
+   VOID
+);
 
 WORD
 PAL_ItemSelectMenuUpdate(

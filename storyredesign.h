@@ -249,6 +249,11 @@ PAL_StoryRedesignEnabled(
    VOID
 );
 
+BOOL
+PAL_StoryShouldUseHappyEnding(
+   VOID
+);
+
 VOID
 PAL_StoryRedesignReset(
    VOID

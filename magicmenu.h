@@ -46,6 +46,30 @@ PAL_MagicSelectionMenuInitForSchool(
    INT          iSchoolSlot
 );
 
+INT
+PAL_MagicMenuGetFilterCount(
+   WORD         wPlayerRole
+);
+
+LPCWSTR
+PAL_MagicMenuGetFilterLabel(
+   WORD         wPlayerRole,
+   INT          iFilterIndex
+);
+
+INT
+PAL_MagicMenuGetCurrentFilter(
+   VOID
+);
+
+VOID
+PAL_MagicSelectionMenuInitWithFilter(
+   WORD         wPlayerRole,
+   BOOL         fInBattle,
+   WORD         wDefaultMagic,
+   INT          iFilterIndex
+);
+
 WORD
 PAL_MagicSelectionMenu(
    WORD         wPlayerRole,

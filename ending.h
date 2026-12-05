@@ -54,6 +54,16 @@ PAL_EndingScreen(
    VOID
 );
 
+VOID
+PAL_ResetHappyEndingPlayed(
+   VOID
+);
+
+VOID
+PAL_PlayHappyEndingSequence(
+   VOID
+);
+
 PAL_C_LINKAGE_END
 
 #endif
